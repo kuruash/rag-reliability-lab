@@ -271,6 +271,22 @@ publication logic. A successful run changes `pending` to `indexed` and then
 `active` only when the version is still the latest desired version and the
 document is not deleted. There is no public ingestion trigger yet.
 
+For local development, ingestion is invoked through the developer CLI rather
+than an HTTP endpoint:
+
+```bash
+make dev
+curl -X POST http://127.0.0.1:8000/api/v1/documents \
+  -F 'file=@example.pdf;type=application/pdf'
+make ingest DOCUMENT_ID=<document-id> VERSION=1
+```
+
+The CLI uses the configured PostgreSQL, MinIO, and Qdrant connections and the
+trusted seeded development tenant. It delegates to the existing synchronous
+coordinator, reports chunk count and active version, and returns a non-zero
+exit code on source, parsing, indexing, verification, or publication failure.
+It does not expose ingestion publicly or require production credentials.
+
 Semantic search is available at `POST /api/v1/search`:
 
 ```bash
@@ -322,6 +338,19 @@ indexing or claim that asynchronous processing has started. The internal
 synchronous coordinator can later index and publish the version. Updates are
 serialized by a PostgreSQL row lock, and history responses are bounded to a
 maximum page size of 100.
+
+After updating, re-index the new version and inspect authoritative state:
+
+```bash
+make ingest DOCUMENT_ID=<document-id> VERSION=2
+curl http://127.0.0.1:8000/api/v1/documents/<document-id>
+curl -X POST http://127.0.0.1:8000/api/v1/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"remote work policy","top_k":5}'
+curl -X POST http://127.0.0.1:8000/api/v1/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"How many days can employees work remotely?","top_k":5}'
+```
 
 Grounded chat is available at `POST /api/v1/chat`:
 
