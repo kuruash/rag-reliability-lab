@@ -29,6 +29,14 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 32
     embedding_dimension: int = 384
     embedding_distance: str = "Cosine"
+    llm_provider: str = "openai_compatible"
+    llm_model: str = "gpt-4o-mini"
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_api_key: str | None = None
+    llm_timeout_seconds: float = 30.0
+    llm_max_output_tokens: int = 500
+    llm_temperature: float = 0.0
+    llm_context_max_characters: int = 12000
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
@@ -50,6 +58,14 @@ class Settings(BaseSettings):
             raise ValueError("embedding_dimension must be greater than zero")
         if self.embedding_distance != "Cosine":
             raise ValueError("embedding_distance must be Cosine")
+        if self.llm_timeout_seconds <= 0:
+            raise ValueError("llm_timeout_seconds must be greater than zero")
+        if self.llm_max_output_tokens <= 0:
+            raise ValueError("llm_max_output_tokens must be greater than zero")
+        if self.llm_temperature < 0:
+            raise ValueError("llm_temperature must not be negative")
+        if self.llm_context_max_characters <= 0:
+            raise ValueError("llm_context_max_characters must be greater than zero")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")
