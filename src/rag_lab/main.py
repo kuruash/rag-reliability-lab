@@ -1,21 +1,36 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from rag_lab.config import settings
 from rag_lab.db import get_session
 from rag_lab.documents import (
+    DEV_TENANT_ID,
+    DeletedDocumentError,
     DocumentNameConflictError,
+    DocumentNotFoundError,
     UploadPersistenceError,
     UploadStorageError,
     UploadTooLargeError,
     UploadValidationError,
+    store_document_replacement,
     store_document_upload,
 )
-from rag_lab.storage_clients import create_minio_client
+from rag_lab.embeddings import EmbeddingError, create_embedding_provider
+from rag_lab.indexing import IndexConfiguration
+from rag_lab.models import Document, DocumentVersion
+from rag_lab.retrieval import (
+    RetrievalConfigurationError,
+    RetrievalDatabaseError,
+    RetrievalQdrantError,
+    search_evidence,
+)
+from rag_lab.storage_clients import create_minio_client, create_qdrant_client
 
 app = FastAPI(title=settings.app_name)
 
@@ -29,6 +44,51 @@ class DocumentUploadResponse(BaseModel):
     document_id: UUID
     version: int
     status: Literal["pending"]
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=50)
+
+
+class SearchEvidenceResponse(BaseModel):
+    document_id: UUID
+    version: int
+    page_number: int
+    chunk_index: int
+    text: str
+    score: float
+
+
+class SearchResponse(BaseModel):
+    evidence: list[SearchEvidenceResponse]
+    reason: str | None = None
+
+
+class DocumentResponse(BaseModel):
+    document_id: UUID
+    desired_version: int
+    active_version: int | None
+    deleted_at: datetime | None
+    update_status: Literal["current", "pending", "update_pending", "deleted"]
+
+
+class DocumentVersionResponse(BaseModel):
+    document_id: UUID
+    version: int
+    status: str
+    object_key: str
+    sha256: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentVersionHistoryResponse(BaseModel):
+    document_id: UUID
+    items: list[DocumentVersionResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 @app.post(
@@ -71,4 +131,187 @@ async def upload_document(
         document_id=stored_document.document_id,
         version=stored_document.version,
         status="pending",
+    )
+
+
+@app.put(
+    "/api/v1/documents/{document_id}",
+    response_model=DocumentVersionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def update_document(
+    document_id: UUID,
+    file: UploadFile = File(...),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+) -> DocumentVersionResponse:
+    content = await file.read(settings.max_upload_size_bytes + 1)
+    object_storage = None
+    try:
+        object_storage = create_minio_client()
+        stored_version = store_document_replacement(
+            content=content,
+            content_type=file.content_type,
+            document_id=document_id,
+            tenant_id=DEV_TENANT_ID,
+            session=session,
+            object_storage=object_storage,
+        )
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DeletedDocumentError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except UploadValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UploadStorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except UploadPersistenceError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if object_storage is not None:
+            object_storage.close()
+
+    with session.begin():
+        version_record = session.get(
+            DocumentVersion, (stored_version.document_id, stored_version.version)
+        )
+        if version_record is None:
+            raise HTTPException(status_code=500, detail="replacement version was not persisted")
+        response = DocumentVersionResponse(
+            document_id=stored_version.document_id,
+            version=version_record.version,
+            status=version_record.status,
+            object_key=version_record.object_key,
+            sha256=version_record.sha256,
+            created_at=version_record.created_at,
+            updated_at=version_record.updated_at,
+        )
+    return response
+
+
+@app.get("/api/v1/documents/{document_id}", response_model=DocumentResponse)
+def get_document(
+    document_id: UUID,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> DocumentResponse:
+    document = session.execute(
+        select(Document).where(Document.id == document_id, Document.tenant_id == DEV_TENANT_ID)
+    ).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    if document.deleted_at is not None:
+        update_status = "deleted"
+    elif document.active_version is None:
+        update_status = "pending"
+    elif document.desired_version != document.active_version:
+        update_status = "update_pending"
+    else:
+        update_status = "current"
+    return DocumentResponse(
+        document_id=document.id,
+        desired_version=document.desired_version,
+        active_version=document.active_version,
+        deleted_at=document.deleted_at,
+        update_status=update_status,
+    )
+
+
+@app.get(
+    "/api/v1/documents/{document_id}/versions",
+    response_model=DocumentVersionHistoryResponse,
+)
+def list_document_versions(
+    document_id: UUID,
+    limit: int = 50,
+    offset: int = 0,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> DocumentVersionHistoryResponse:
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="offset must not be negative")
+    document_exists = session.scalar(
+        select(Document.id).where(Document.id == document_id, Document.tenant_id == DEV_TENANT_ID)
+    )
+    if document_exists is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    total = session.scalar(
+        select(func.count())
+        .select_from(DocumentVersion)
+        .where(DocumentVersion.document_id == document_id)
+    )
+    versions = session.scalars(
+        select(DocumentVersion)
+        .where(DocumentVersion.document_id == document_id)
+        .order_by(DocumentVersion.version.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return DocumentVersionHistoryResponse(
+        document_id=document_id,
+        items=[
+            DocumentVersionResponse(
+                document_id=version.document_id,
+                version=version.version,
+                status=version.status,
+                object_key=version.object_key,
+                sha256=version.sha256,
+                created_at=version.created_at,
+                updated_at=version.updated_at,
+            )
+            for version in versions
+        ],
+        total=total or 0,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.post("/api/v1/search", response_model=SearchResponse)
+def search_documents(
+    request: SearchRequest,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> SearchResponse:
+    qdrant_client = None
+    try:
+        qdrant_client = create_qdrant_client()
+        provider = create_embedding_provider()
+        result = search_evidence(
+            session=session,
+            qdrant_client=qdrant_client,
+            query=request.query,
+            tenant_id=DEV_TENANT_ID,
+            provider=provider,
+            config=IndexConfiguration.from_settings(),
+            top_k=request.top_k,
+            overfetch_factor=settings.search_overfetch_factor,
+            max_top_k=settings.search_max_top_k,
+            max_candidates=settings.search_max_candidates,
+        )
+    except RetrievalConfigurationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RetrievalDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RetrievalQdrantError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except EmbeddingError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        if qdrant_client is not None:
+            qdrant_client.close()
+
+    return SearchResponse(
+        evidence=[
+            SearchEvidenceResponse(
+                document_id=item.document_id,
+                version=item.version,
+                page_number=item.page_number,
+                chunk_index=item.chunk_index,
+                text=item.text,
+                score=item.score,
+            )
+            for item in result.evidence
+        ],
+        reason=result.reason,
     )
