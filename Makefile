@@ -28,7 +28,7 @@ export RAG_LAB_QDRANT_HTTP_PORT RAG_LAB_QDRANT_GRPC_PORT RAG_LAB_QDRANT_URL
 export RAG_LAB_MINIO_ROOT_USER RAG_LAB_MINIO_ROOT_PASSWORD
 export RAG_LAB_MINIO_API_PORT RAG_LAB_MINIO_CONSOLE_PORT RAG_LAB_MINIO_ENDPOINT
 
-.PHONY: setup dev test lint format-check
+.PHONY: setup dev ingest test lint format-check
 
 setup:
 	@test -x "$(PYTHON_BIN)" || $(PYTHON) -m venv "$(VENV)"
@@ -44,6 +44,11 @@ setup:
 dev:
 	@$(COMPOSE) up -d --wait
 	@$(PYTHON_BIN) -m uvicorn rag_lab.main:app --reload
+
+ingest:
+	@test -n "$(DOCUMENT_ID)" || (echo "DOCUMENT_ID is required" >&2; exit 2)
+	@test -n "$(VERSION)" || (echo "VERSION is required" >&2; exit 2)
+	@$(PYTHON_BIN) -m rag_lab.cli ingest --document-id "$(DOCUMENT_ID)" --version "$(VERSION)"
 
 test:
 	@$(PYTHON_BIN) -m pytest -q --junitxml=/tmp/rag-lab-pytest.xml

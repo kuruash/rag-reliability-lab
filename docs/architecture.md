@@ -130,6 +130,13 @@ version on a non-deleted document. Failed processing leaves the version
 pending; failed publication leaves a verified replacement indexed while
 preserving the previous active version.
 
+For the synchronous Phase 2 local workflow, developers invoke
+`python -m rag_lab.cli ingest --document-id UUID --version N` or
+`make ingest DOCUMENT_ID=UUID VERSION=N`. The CLI opens the configured
+PostgreSQL, MinIO, and Qdrant clients, uses the seeded development tenant, and
+delegates all processing to the existing coordinator. It is intentionally not
+a public ingestion API; Redis Streams and worker delivery remain Phase 3.
+
 Once asynchronous ingestion is implemented, uploads and updates return HTTP 202 with an ingestion job ID.
 
 ### Transactional outbox
