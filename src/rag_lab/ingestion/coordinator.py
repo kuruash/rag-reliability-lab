@@ -1,0 +1,215 @@
+import hashlib
+import uuid
+from dataclasses import dataclass
+
+from botocore.client import BaseClient
+from qdrant_client import QdrantClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from rag_lab.chunking import chunk_pages
+from rag_lab.config import Settings, settings
+from rag_lab.embeddings import EmbeddingProvider, create_embedding_provider
+from rag_lab.indexing import IndexConfiguration, IndexingError, index_chunks
+from rag_lab.models import Document, DocumentVersion, IndexManifest, VersionStatus
+from rag_lab.parsing import PdfProcessingError, parse_pdf
+from rag_lab.publication import PublicationError, publish_version
+
+
+class IngestionError(RuntimeError):
+    """Base error for synchronous ingestion failures."""
+
+
+class SourceStorageError(IngestionError):
+    """Raised when the immutable source object cannot be retrieved."""
+
+
+class SourceIntegrityError(IngestionError):
+    """Raised when the retrieved source does not match PostgreSQL metadata."""
+
+
+class DocumentProcessingError(IngestionError):
+    """Raised when parsing or chunking cannot produce ingestible text."""
+
+
+class IngestionPublicationError(IngestionError):
+    """Raised when an indexed version cannot be safely published."""
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionResult:
+    document_id: uuid.UUID
+    version: int
+    chunk_count: int
+    index_config_hash: str
+    status: VersionStatus
+
+
+def _require_clean_session(session: Session) -> None:
+    if session.in_transaction():
+        raise IngestionError("ingestion requires a session without an active transaction")
+
+
+def _load_version_metadata(
+    session: Session,
+    document_id: uuid.UUID,
+    version: int,
+    tenant_id: uuid.UUID,
+) -> tuple[str, str]:
+    with session.begin():
+        row = session.execute(
+            select(Document, DocumentVersion)
+            .join(
+                DocumentVersion,
+                (DocumentVersion.document_id == Document.id) & (DocumentVersion.version == version),
+            )
+            .where(Document.id == document_id, Document.tenant_id == tenant_id)
+        ).one_or_none()
+        if row is None:
+            raise IngestionError("document version does not exist for the requested tenant")
+        _, document_version = row
+        return document_version.object_key, document_version.sha256
+
+
+def _retrieve_source(
+    object_storage: BaseClient,
+    *,
+    bucket: str,
+    object_key: str,
+    expected_sha256: str,
+) -> bytes:
+    try:
+        response = object_storage.get_object(Bucket=bucket, Key=object_key)
+        try:
+            content = response["Body"].read()
+            content_length = response.get("ContentLength")
+            content_type = response.get("ContentType")
+        finally:
+            response["Body"].close()
+    except Exception as exc:
+        raise SourceStorageError("the document source could not be retrieved") from exc
+
+    if content_length is not None and content_length != len(content):
+        raise SourceIntegrityError("the retrieved source length does not match object metadata")
+    if content_type is not None and content_type != "application/pdf":
+        raise SourceIntegrityError("the stored source is not an application/pdf object")
+    if hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise SourceIntegrityError("the retrieved source checksum does not match PostgreSQL")
+    return content
+
+
+def _verify_manifest(
+    session: Session,
+    *,
+    document_id: uuid.UUID,
+    version: int,
+    tenant_id: uuid.UUID,
+    config: IndexConfiguration,
+    chunk_count: int,
+) -> tuple[str, VersionStatus]:
+    with session.begin():
+        document = session.scalar(select(Document).where(Document.id == document_id))
+        document_version = session.get(DocumentVersion, (document_id, version))
+        manifest = session.get(IndexManifest, (document_id, version, config.hash))
+        if (
+            document is None
+            or document_version is None
+            or document.tenant_id != tenant_id
+            or manifest is None
+        ):
+            raise IngestionError("verified index manifest is missing")
+        if manifest.expected_chunk_count != chunk_count:
+            raise IngestionError("verified index manifest has an unexpected chunk count")
+        if manifest.collection_name != config.collection_name:
+            raise IngestionError("verified index manifest has an unexpected collection")
+        if manifest.embedding_model != config.embedding_model:
+            raise IngestionError("verified index manifest has an unexpected embedding model")
+        if manifest.model_revision != config.model_revision:
+            raise IngestionError("verified index manifest has an unexpected model revision")
+        if manifest.embedding_dimension != config.embedding_dimension:
+            raise IngestionError("verified index manifest has an unexpected dimension")
+        if manifest.distance_metric != config.distance_metric:
+            raise IngestionError("verified index manifest has an unexpected distance metric")
+        return manifest.index_config_hash, document_version.status
+
+
+def ingest_document_version(
+    *,
+    session: Session,
+    object_storage: BaseClient,
+    qdrant_client: QdrantClient,
+    document_id: uuid.UUID,
+    version: int,
+    tenant_id: uuid.UUID,
+    embedding_provider: EmbeddingProvider | None = None,
+    config: IndexConfiguration | None = None,
+    app_settings: Settings = settings,
+) -> IngestionResult:
+    """Synchronously ingest, verify, and publish one trusted document version."""
+    _require_clean_session(session)
+    object_key, expected_sha256 = _load_version_metadata(session, document_id, version, tenant_id)
+    source = _retrieve_source(
+        object_storage,
+        bucket=app_settings.minio_bucket,
+        object_key=object_key,
+        expected_sha256=expected_sha256,
+    )
+
+    try:
+        pages = parse_pdf(source)
+        chunks = chunk_pages(
+            pages,
+            document_id=document_id,
+            version=version,
+            chunk_size=app_settings.chunk_size,
+            overlap=app_settings.chunk_overlap,
+        )
+    except PdfProcessingError as exc:
+        raise DocumentProcessingError(str(exc)) from exc
+    if not chunks:
+        raise DocumentProcessingError("the PDF produced no text chunks")
+
+    index_config = config or IndexConfiguration.from_settings(app_settings)
+    provider = embedding_provider or create_embedding_provider(app_settings)
+    try:
+        index_chunks(
+            session=session,
+            qdrant_client=qdrant_client,
+            chunks=chunks,
+            provider=provider,
+            tenant_id=tenant_id,
+            config=index_config,
+            upsert_batch_size=app_settings.qdrant_upsert_batch_size,
+        )
+    except IndexingError as exc:
+        raise IngestionError(str(exc)) from exc
+
+    index_config_hash, status = _verify_manifest(
+        session,
+        document_id=document_id,
+        version=version,
+        tenant_id=tenant_id,
+        config=index_config,
+        chunk_count=len(chunks),
+    )
+    if status == VersionStatus.ACTIVE:
+        return IngestionResult(
+            document_id=document_id,
+            version=version,
+            chunk_count=len(chunks),
+            index_config_hash=index_config_hash,
+            status=VersionStatus.ACTIVE,
+        )
+
+    try:
+        publish_version(session, document_id, version)
+    except PublicationError as exc:
+        raise IngestionPublicationError(str(exc)) from exc
+
+    return IngestionResult(
+        document_id=document_id,
+        version=version,
+        chunk_count=len(chunks),
+        index_config_hash=index_config_hash,
+        status=VersionStatus.ACTIVE,
+    )
