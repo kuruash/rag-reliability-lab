@@ -131,3 +131,36 @@ class DocumentVersion(TimestampMixin, Base):
     )
 
     document: Mapped[Document] = relationship(back_populates="versions", foreign_keys=[document_id])
+    index_manifests: Mapped[list["IndexManifest"]] = relationship(
+        back_populates="document_version",
+        cascade="all, delete-orphan",
+    )
+
+
+class IndexManifest(TimestampMixin, Base):
+    __tablename__ = "index_manifests"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "version"],
+            ["document_versions.document_id", "document_versions.version"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "expected_chunk_count >= 0",
+            name="ck_index_manifests_chunk_count_nonnegative",
+        ),
+        CheckConstraint("embedding_dimension > 0", name="ck_index_manifests_dimension_positive"),
+        Index("ix_index_manifests_document_version", "document_id", "version"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    index_config_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expected_chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    model_revision: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding_dimension: Mapped[int] = mapped_column(Integer, nullable=False)
+    distance_metric: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    document_version: Mapped[DocumentVersion] = relationship(back_populates="index_manifests")

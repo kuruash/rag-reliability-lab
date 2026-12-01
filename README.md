@@ -247,6 +247,30 @@ Image-only PDFs are not OCR'd in this milestone, and pages with no text inside
 an otherwise text-bearing PDF produce no chunks. Parsing and chunking do not
 change document status or publish versions.
 
+Phase 2 Step 3 adds local embeddings and synchronous Qdrant indexing helpers.
+The default provider is Sentence Transformers with
+`sentence-transformers/all-MiniLM-L6-v2`, pinned to the revision configured by
+`RAG_LAB_EMBEDDING_MODEL_REVISION`. The first use downloads the model from the
+Hugging Face Hub unless it is already cached; network access and sufficient
+local disk are required. The configured dimension is 384 and the collection
+uses cosine distance. Do not change the model revision, dimension, distance, or
+collection configuration for an existing collection without an intentional
+new configuration hash.
+
+Indexing verifies every deterministic point ID and its payload before writing
+an `index_manifests` row and changing a version to `indexed`. Repeating an
+operation upserts the same point IDs and does not create duplicate logical
+chunks. A failed or incomplete operation does not mark the version indexed;
+the standalone indexing helper does not publish an active version by itself.
+
+The internal synchronous ingestion coordinator now connects these steps for a
+trusted document/version context: it retrieves and checksum-verifies the
+MinIO object, parses and chunks it, indexes and verifies Qdrant points,
+confirms the matching manifest, and calls the existing transactional
+publication logic. A successful run changes `pending` to `indexed` and then
+`active` only when the version is still the latest desired version and the
+document is not deleted. There is no public ingestion trigger yet.
+
 Stop services while retaining their data:
 
 ```bash

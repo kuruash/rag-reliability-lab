@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
     qdrant_timeout_seconds: float = 5.0
+    qdrant_collection: str = "rag-lab-document-chunks"
+    qdrant_upsert_batch_size: int = 64
     minio_endpoint: str = "http://localhost:9000"
     minio_root_user: str = "rag_lab_minio"
     minio_root_password: str = "rag_lab_minio_dev"
@@ -19,6 +21,11 @@ class Settings(BaseSettings):
     max_upload_size_bytes: int = 10 * 1024 * 1024
     chunk_size: int = 1000
     chunk_overlap: int = 100
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+    embedding_batch_size: int = 32
+    embedding_dimension: int = 384
+    embedding_distance: str = "Cosine"
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
@@ -26,6 +33,14 @@ class Settings(BaseSettings):
             raise ValueError("chunk_size must be greater than zero")
         if self.chunk_overlap < 0 or self.chunk_overlap >= self.chunk_size:
             raise ValueError("chunk_overlap must be at least zero and less than chunk_size")
+        if self.qdrant_upsert_batch_size <= 0:
+            raise ValueError("qdrant_upsert_batch_size must be greater than zero")
+        if self.embedding_batch_size <= 0:
+            raise ValueError("embedding_batch_size must be greater than zero")
+        if self.embedding_dimension <= 0:
+            raise ValueError("embedding_dimension must be greater than zero")
+        if self.embedding_distance != "Cosine":
+            raise ValueError("embedding_distance must be Cosine")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")

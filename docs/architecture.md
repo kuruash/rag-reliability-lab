@@ -120,6 +120,16 @@ pending version with `desired_version = 1` and no active version. It returns
 HTTP 201 with the document ID, version, and pending status; it does not create
 an ingestion job. The outbox event and HTTP 202 job contract begin in Phase 3.
 
+The Phase 2 synchronous coordinator can process an explicitly trusted
+document/version context by retrieving the immutable MinIO object, verifying
+its checksum, parsing and chunking it, generating embeddings, indexing and
+verifying Qdrant points, and confirming the matching index manifest. It then
+uses the transactional publication operation to transition `indexed` to
+`active`. Publication still requires the version to be the latest desired
+version on a non-deleted document. Failed processing leaves the version
+pending; failed publication leaves a verified replacement indexed while
+preserving the previous active version.
+
 Once asynchronous ingestion is implemented, uploads and updates return HTTP 202 with an ingestion job ID.
 
 ### Transactional outbox
@@ -184,7 +194,7 @@ Final-answer caching is excluded from the initial implementation.
 | users | id, tenant_id, role | Identity and authorization |
 | documents | id, tenant_id, desired_version, active_version, deleted_at | Current document state |
 | document_versions | document_id, version, status, object_key, sha256 | Version metadata and lifecycle |
-| index_manifests | document_id, version, chunk_count, embedding_model | Expected indexed contents |
+| index_manifests | document_id, version, expected_chunk_count, index_config_hash | Expected indexed contents |
 | ingestion_jobs | id, document_id, version, status, attempts | Ingestion progress |
 | outbox_events | id, event_type, payload, published_at | Durable event dispatch |
 | experiment_runs | id, scenario, configuration, started_at | Experiment history |
@@ -227,6 +237,19 @@ Qdrant upserts with matching point IDs support idempotent processing.
 The embedding dimension must match the selected model and collection configuration.
 
 Document-level completeness and publication correctness are enforced separately from Qdrant upserts.
+
+The initial local embedding provider is Sentence Transformers using
+`sentence-transformers/all-MiniLM-L6-v2` at a pinned model revision. Its
+default output dimension is 384 and the initial collection uses cosine
+distance. The indexing configuration hash includes the model identifier,
+revision, dimension, distance, collection, chunk size, and overlap. Existing
+collections with incompatible dimensions or distance metrics are rejected;
+they are never silently recreated.
+
+Indexing verifies the complete expected deterministic point-ID set and payload
+identity before recording an `index_manifests` row and transitioning the
+version to `indexed`. The manifest records the expected chunk count and the
+model, revision, dimension, distance, collection, and configuration hash.
 
 ## 8. HTTP API
 
