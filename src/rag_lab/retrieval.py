@@ -1,0 +1,246 @@
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from qdrant_client import QdrantClient, models
+from sqlalchemy import and_, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from rag_lab.chunking import TextChunk
+from rag_lab.embeddings import EmbeddingError, EmbeddingProvider
+from rag_lab.indexing import IndexConfiguration, chunk_content_hash, deterministic_point_id
+from rag_lab.models import Document, DocumentVersion, IndexManifest, VersionStatus
+
+
+class RetrievalError(RuntimeError):
+    """Base error for controlled search failures."""
+
+
+class RetrievalConfigurationError(RetrievalError):
+    """Raised when query embedding and index configuration are incompatible."""
+
+
+class RetrievalQdrantError(RetrievalError):
+    """Raised when Qdrant cannot execute or validate a search."""
+
+
+class RetrievalDatabaseError(RetrievalError):
+    """Raised when PostgreSQL validation cannot be completed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    document_id: uuid.UUID
+    version: int
+    page_number: int
+    chunk_index: int
+    text: str
+    score: float
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    evidence: tuple[Evidence, ...]
+    reason: str | None
+
+
+def _validate_provider(provider: EmbeddingProvider, config: IndexConfiguration) -> None:
+    if provider.dimension != config.embedding_dimension:
+        raise RetrievalConfigurationError("query embedding dimension does not match the index")
+    if provider.model_identifier != config.embedding_model:
+        raise RetrievalConfigurationError("query embedding model does not match the index")
+    if provider.model_revision != config.model_revision:
+        raise RetrievalConfigurationError("query embedding revision does not match the index")
+
+
+def _validate_collection(client: QdrantClient, config: IndexConfiguration) -> None:
+    try:
+        collection = client.get_collection(config.collection_name)
+    except Exception as exc:
+        raise RetrievalQdrantError("Qdrant collection is unavailable") from exc
+    params = collection.config.params
+    vector_params = getattr(params, "vectors", params)
+    expected_distance = getattr(models.Distance, config.distance_metric.upper())
+    if (
+        getattr(vector_params, "size", None) != config.embedding_dimension
+        or getattr(vector_params, "distance", None) != expected_distance
+    ):
+        raise RetrievalConfigurationError("Qdrant collection is incompatible with the index")
+
+
+def _candidate_metadata(point: Any) -> tuple[uuid.UUID, int] | None:
+    payload = point.payload or {}
+    try:
+        return uuid.UUID(str(payload["document_id"])), int(payload["version"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _validated_pairs(
+    session: Session,
+    *,
+    pairs: set[tuple[uuid.UUID, int]],
+    tenant_id: uuid.UUID,
+    config: IndexConfiguration,
+) -> dict[tuple[uuid.UUID, int], int]:
+    if not pairs:
+        return {}
+    document_ids = {document_id for document_id, _ in pairs}
+    try:
+        with session.begin():
+            rows = session.execute(
+                select(Document.id, DocumentVersion.version, IndexManifest.expected_chunk_count)
+                .join(
+                    DocumentVersion,
+                    and_(
+                        DocumentVersion.document_id == Document.id,
+                        DocumentVersion.version == Document.active_version,
+                    ),
+                )
+                .join(
+                    IndexManifest,
+                    and_(
+                        IndexManifest.document_id == DocumentVersion.document_id,
+                        IndexManifest.version == DocumentVersion.version,
+                        IndexManifest.index_config_hash == config.hash,
+                    ),
+                )
+                .where(
+                    Document.id.in_(document_ids),
+                    Document.tenant_id == tenant_id,
+                    Document.deleted_at.is_(None),
+                    DocumentVersion.status == VersionStatus.ACTIVE,
+                    IndexManifest.collection_name == config.collection_name,
+                    IndexManifest.embedding_model == config.embedding_model,
+                    IndexManifest.model_revision == config.model_revision,
+                    IndexManifest.embedding_dimension == config.embedding_dimension,
+                    IndexManifest.distance_metric == config.distance_metric,
+                )
+            )
+            valid = {
+                (document_id, version): expected_chunk_count
+                for document_id, version, expected_chunk_count in rows
+            }
+    except SQLAlchemyError as exc:
+        raise RetrievalDatabaseError("PostgreSQL evidence validation failed") from exc
+    return {pair: count for pair, count in valid.items() if pair in pairs}
+
+
+def search_evidence(
+    *,
+    session: Session,
+    qdrant_client: QdrantClient,
+    query: str,
+    tenant_id: uuid.UUID,
+    provider: EmbeddingProvider,
+    config: IndexConfiguration,
+    top_k: int = 5,
+    overfetch_factor: int = 3,
+    max_top_k: int = 50,
+    max_candidates: int = 200,
+) -> SearchResult:
+    if not query.strip():
+        raise RetrievalConfigurationError("query must not be empty")
+    if top_k < 1 or top_k > max_top_k:
+        raise RetrievalConfigurationError(f"top_k must be between 1 and {max_top_k}")
+    if overfetch_factor < 1:
+        raise RetrievalConfigurationError("overfetch_factor must be greater than zero")
+    _validate_provider(provider, config)
+    _validate_collection(qdrant_client, config)
+
+    try:
+        vectors = provider.embed([query])
+    except EmbeddingError as exc:
+        raise RetrievalConfigurationError("query embedding generation failed") from exc
+    if len(vectors) != 1 or len(vectors[0]) != config.embedding_dimension:
+        raise RetrievalConfigurationError("query embedding has an incompatible dimension")
+
+    candidate_limit = min(top_k * overfetch_factor, max_candidates)
+    query_filter = models.Filter(
+        must=[
+            models.FieldCondition(
+                key="tenant_id",
+                match=models.MatchValue(value=str(tenant_id)),
+            )
+        ]
+    )
+    try:
+        response = qdrant_client.query_points(
+            collection_name=config.collection_name,
+            query=vectors[0],
+            query_filter=query_filter,
+            limit=candidate_limit,
+            with_payload=True,
+            with_vectors=False,
+        )
+    except Exception as exc:
+        raise RetrievalQdrantError("Qdrant search failed") from exc
+
+    points = response.points
+    if not points:
+        return SearchResult(evidence=(), reason="no_matching_chunks")
+
+    pair_by_point: dict[str, tuple[uuid.UUID, int]] = {}
+    pairs: set[tuple[uuid.UUID, int]] = set()
+    for point in points:
+        metadata = _candidate_metadata(point)
+        if metadata is not None:
+            pair_by_point[str(point.id)] = metadata
+            pairs.add(metadata)
+    valid_pairs = _validated_pairs(
+        session,
+        pairs=pairs,
+        tenant_id=tenant_id,
+        config=config,
+    )
+
+    evidence: list[Evidence] = []
+    for point in points:
+        metadata = pair_by_point.get(str(point.id))
+        expected_chunk_count = valid_pairs.get(metadata) if metadata is not None else None
+        if metadata is None or expected_chunk_count is None:
+            continue
+        payload = point.payload or {}
+        try:
+            if payload.get("tenant_id") != str(tenant_id):
+                continue
+            if payload.get("index_config_hash") != config.hash:
+                continue
+            page_number = int(payload["page_number"])
+            chunk_index = int(payload["chunk_index"])
+            text = str(payload["text"])
+            if page_number < 1 or chunk_index < 0 or chunk_index >= expected_chunk_count:
+                continue
+            if payload.get("content_hash") != chunk_content_hash(text):
+                continue
+            expected_point_id = deterministic_point_id(
+                TextChunk(
+                    document_id=metadata[0],
+                    version=metadata[1],
+                    page_number=page_number,
+                    chunk_index=chunk_index,
+                    text=text,
+                ),
+                config.hash,
+            )
+            if str(point.id) != expected_point_id:
+                continue
+            evidence.append(
+                Evidence(
+                    document_id=metadata[0],
+                    version=metadata[1],
+                    page_number=page_number,
+                    chunk_index=chunk_index,
+                    text=text,
+                    score=float(point.score),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+        if len(evidence) == top_k:
+            break
+
+    if not evidence:
+        return SearchResult(evidence=(), reason="no_authorized_evidence")
+    return SearchResult(evidence=tuple(evidence), reason=None)

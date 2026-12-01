@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from typing import Final
 
 from botocore.client import BaseClient
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -39,11 +40,28 @@ class DocumentNameConflictError(UploadPersistenceError):
     """Raised when the tenant already has a document with the same name."""
 
 
+class DocumentNotFoundError(UploadPersistenceError):
+    """Raised when a trusted tenant cannot access a document."""
+
+
+class DeletedDocumentError(UploadValidationError):
+    """Raised when a deleted document cannot accept a replacement."""
+
+
 @dataclass(frozen=True)
 class StoredDocument:
     document_id: uuid.UUID
     version: int
     status: VersionStatus
+
+
+@dataclass(frozen=True)
+class StoredDocumentVersion:
+    document_id: uuid.UUID
+    version: int
+    status: VersionStatus
+    desired_version: int
+    active_version: int | None
 
 
 def document_name_from_filename(filename: str | None) -> str:
@@ -158,3 +176,83 @@ def store_document_upload(
         ) from exc
 
     return StoredDocument(document_id=document_id, version=version, status=VersionStatus.PENDING)
+
+
+def store_document_replacement(
+    *,
+    content: bytes,
+    content_type: str | None,
+    document_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    session: Session,
+    object_storage: BaseClient,
+    config: Settings = settings,
+) -> StoredDocumentVersion:
+    """Store a pending replacement version under a locked document row."""
+    validate_pdf_upload(content, content_type, config.max_upload_size_bytes)
+    checksum = hashlib.sha256(content).hexdigest()
+    bucket = config.minio_bucket
+    object_key: str | None = None
+    storage_attempted = False
+
+    try:
+        with session.begin():
+            document = session.execute(
+                select(Document)
+                .where(Document.id == document_id, Document.tenant_id == tenant_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if document is None:
+                raise DocumentNotFoundError("document does not exist for the trusted tenant")
+            if document.deleted_at is not None:
+                raise DeletedDocumentError("deleted documents cannot be updated")
+
+            latest_version = session.scalar(
+                select(func.max(DocumentVersion.version)).where(
+                    DocumentVersion.document_id == document_id
+                )
+            )
+            version = max(document.desired_version, latest_version or 0) + 1
+            object_key = f"documents/{document_id}/versions/{version}/source.pdf"
+            storage_attempted = True
+            ensure_minio_bucket(object_storage, bucket)
+            object_storage.put_object(
+                Bucket=bucket,
+                Key=object_key,
+                Body=content,
+                ContentType="application/pdf",
+            )
+
+            session.add(
+                DocumentVersion(
+                    document_id=document_id,
+                    version=version,
+                    object_key=object_key,
+                    sha256=checksum,
+                    status=VersionStatus.PENDING,
+                )
+            )
+            document.desired_version = version
+            session.flush()
+            desired_version = document.desired_version
+            active_version = document.active_version
+    except (DocumentNotFoundError, DeletedDocumentError):
+        raise
+    except Exception as exc:
+        if storage_attempted and object_key is not None:
+            _cleanup_object(object_storage, bucket, object_key)
+        if isinstance(exc, UploadValidationError):
+            raise
+        if isinstance(exc, SQLAlchemyError):
+            raise UploadPersistenceError(
+                "replacement metadata could not be persisted; the uploaded object was cleaned up"
+            ) from exc
+        raise UploadStorageError("unable to store the replacement PDF") from exc
+
+    return StoredDocumentVersion(
+        document_id=document_id,
+        version=version,
+        status=VersionStatus.PENDING,
+        desired_version=desired_version,
+        active_version=active_version,
+    )

@@ -271,6 +271,58 @@ publication logic. A successful run changes `pending` to `indexed` and then
 `active` only when the version is still the latest desired version and the
 document is not deleted. There is no public ingestion trigger yet.
 
+Semantic search is available at `POST /api/v1/search`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"remote work policy","top_k":5}'
+```
+
+The response contains only PostgreSQL-validated evidence from the trusted
+development tenant:
+
+```json
+{
+  "evidence": [
+    {
+      "document_id": "00000000-0000-0000-0000-000000000001",
+      "version": 1,
+      "page_number": 2,
+      "chunk_index": 0,
+      "text": "...",
+      "score": 0.87
+    }
+  ],
+  "reason": null
+}
+```
+
+Search over-fetches Qdrant candidates, applies a tenant payload filter, and
+then validates active version, deletion state, version status, and the exact
+index manifest in PostgreSQL. If no candidates or no authorized evidence
+remain, `evidence` is empty and `reason` identifies the case. Search does not
+cache responses or generate answers.
+
+Document updates and history are available through:
+
+```bash
+curl -X PUT http://127.0.0.1:8000/api/v1/documents/<document-id> \
+  -F 'file=@replacement.pdf;type=application/pdf'
+
+curl http://127.0.0.1:8000/api/v1/documents/<document-id>
+curl 'http://127.0.0.1:8000/api/v1/documents/<document-id>/versions?limit=50&offset=0'
+```
+
+An update stores a new immutable `pending` version and advances
+`desired_version`; it does not change `active_version` or search results. The
+previous active version remains visible while the replacement is processed.
+The update endpoint returns HTTP 201 with version metadata and does not run
+indexing or claim that asynchronous processing has started. The internal
+synchronous coordinator can later index and publish the version. Updates are
+serialized by a PostgreSQL row lock, and history responses are bounded to a
+maximum page size of 100.
+
 Stop services while retaining their data:
 
 ```bash

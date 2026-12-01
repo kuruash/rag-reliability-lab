@@ -164,6 +164,22 @@ A failed replacement must not destroy the last successfully active version.
 
 For document updates, the previous active version may remain searchable while a replacement is processing. The API must report the pending update.
 
+Phase 2 updates implement this contract synchronously only for durable
+version creation: `PUT /api/v1/documents/{id}` validates and stores a new PDF,
+locks the document row, allocates the next version number, inserts a pending
+`document_versions` row, and advances `desired_version` in the same database
+transaction. `active_version` remains unchanged. The MinIO object key and
+checksum are version-specific and immutable. If persistence fails after an
+object-storage attempt, the implementation attempts to delete the orphaned
+object and logs reconciliation when cleanup also fails.
+
+The document-row lock serializes concurrent updates. Each transaction computes
+the next number from the locked document and existing versions, so accepted
+updates receive distinct monotonically increasing versions. A replacement
+failure therefore leaves the prior active version intact. The endpoint does
+not perform indexing or return a job identifier; the internal coordinator
+performs indexing and uses the existing conditional publication transaction.
+
 ## 5. Retrieval and answer generation
 
 ### Read path
@@ -172,7 +188,7 @@ For document updates, the previous active version may remain searchable while a 
 2. Embed the query using the indexing-compatible embedding model.
 3. Search Qdrant using tenant-level filtering.
 4. Retrieve more candidates than the final requested number.
-5. Batch-check candidates against PostgreSQL.
+5. Batch-check candidates against PostgreSQL and the approved index manifest.
 6. Reject deleted, superseded, incomplete, or unauthorized evidence.
 7. Build a bounded context using the remaining chunks.
 8. Generate an answer through the LLM provider adapter.
@@ -183,6 +199,15 @@ If valid evidence is unavailable, the application returns an insufficient-eviden
 The LLM must not invent source identifiers or citations.
 
 Read-time validation is required even when Qdrant payload filters are used.
+
+The Phase 2 search endpoint accepts `{query, top_k}` and uses the same model,
+revision, dimension, distance, collection, and index configuration hash as the
+indexed chunks. It over-fetches by the configured factor, filters Qdrant by
+trusted tenant ID, and returns only chunks whose document is not deleted, whose
+version is the current active version with `active` status, and whose manifest
+matches the approved configuration. No client-supplied tenant identifier is
+accepted. Empty or fully rejected candidate sets return an explicit empty
+evidence reason.
 
 Final-answer caching is excluded from the initial implementation.
 
@@ -260,6 +285,14 @@ model, revision, dimension, distance, collection, and configuration hash.
 | DELETE | /api/v1/documents/{id} | Delete document |
 | GET | /api/v1/documents/{id} | Current state |
 | GET | /api/v1/documents/{id}/versions | Version history |
+
+`GET /api/v1/documents/{id}` returns `desired_version`, nullable
+`active_version`, `deleted_at`, and an explicit `update_status` of `pending`,
+`update_pending`, `current`, or `deleted`. Version history is newest-first and
+supports bounded `limit` and `offset` parameters (limit 1–100). Both reads and
+updates use the trusted development tenant identity in the current local
+configuration; authentication-backed tenant identity remains a later
+security milestone.
 | GET | /api/v1/jobs/{id} | Ingestion status |
 | POST | /api/v1/search | Retrieve evidence |
 | POST | /api/v1/chat | Generate grounded answer |

@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     qdrant_timeout_seconds: float = 5.0
     qdrant_collection: str = "rag-lab-document-chunks"
     qdrant_upsert_batch_size: int = 64
+    search_overfetch_factor: int = 3
+    search_max_top_k: int = 50
+    search_max_candidates: int = 200
     minio_endpoint: str = "http://localhost:9000"
     minio_root_user: str = "rag_lab_minio"
     minio_root_password: str = "rag_lab_minio_dev"
@@ -35,6 +38,12 @@ class Settings(BaseSettings):
             raise ValueError("chunk_overlap must be at least zero and less than chunk_size")
         if self.qdrant_upsert_batch_size <= 0:
             raise ValueError("qdrant_upsert_batch_size must be greater than zero")
+        if self.search_overfetch_factor <= 0:
+            raise ValueError("search_overfetch_factor must be greater than zero")
+        if self.search_max_top_k <= 0:
+            raise ValueError("search_max_top_k must be greater than zero")
+        if self.search_max_candidates < self.search_max_top_k:
+            raise ValueError("search_max_candidates must be at least search_max_top_k")
         if self.embedding_batch_size <= 0:
             raise ValueError("embedding_batch_size must be greater than zero")
         if self.embedding_dimension <= 0:
