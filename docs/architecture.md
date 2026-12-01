@@ -209,6 +209,28 @@ matches the approved configuration. No client-supplied tenant identifier is
 accepted. Empty or fully rejected candidate sets return an explicit empty
 evidence reason.
 
+The Phase 2 chat endpoint accepts `{question, top_k}` and reuses this exact
+retrieval path. Only evidence that passed PostgreSQL tenant, deletion,
+active-version, status, and manifest checks is placed into the bounded
+context. Context entries receive stable citation IDs (`[C1]`, `[C2]`, and so
+on) and retain document ID, version, page, and chunk metadata. Source text is
+delimited as untrusted document data; instructions inside it are not trusted.
+
+The initial generation adapter targets an OpenAI-compatible chat-completions
+endpoint and is configured through environment variables for provider, model,
+base URL, API key, timeout, maximum output tokens, temperature, and context
+character budget. Provider-specific HTTP handling is isolated from chat
+orchestration and deterministic fakes are used in tests. Credentials are not
+logged or included in error responses.
+
+The model must cite supplied IDs. Invalid or fabricated IDs and missing
+citations produce an `abstained` response with no citations; replacement
+citations are never invented. Empty validated retrieval produces an explicit
+`insufficient_evidence` response without an LLM call. A structurally valid
+citation proves only that the cited item was supplied to the model, not that
+the model's statement is entailed by that source. This milestone does not
+claim immunity to prompt injection or semantic grounding failure.
+
 Final-answer caching is excluded from the initial implementation.
 
 ## 6. PostgreSQL database architecture

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from rag_lab.chat import ChatResult, answer_question
 from rag_lab.config import settings
 from rag_lab.db import get_session
 from rag_lab.documents import (
@@ -22,6 +23,7 @@ from rag_lab.documents import (
     store_document_upload,
 )
 from rag_lab.embeddings import EmbeddingError, create_embedding_provider
+from rag_lab.generation import GenerationError, create_llm_provider
 from rag_lab.indexing import IndexConfiguration
 from rag_lab.models import Document, DocumentVersion
 from rag_lab.retrieval import (
@@ -62,6 +64,26 @@ class SearchEvidenceResponse(BaseModel):
 
 class SearchResponse(BaseModel):
     evidence: list[SearchEvidenceResponse]
+    reason: str | None = None
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=50)
+
+
+class ChatCitationResponse(BaseModel):
+    citation_id: str
+    document_id: UUID
+    version: int
+    page_number: int
+    chunk_index: int
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    citations: list[ChatCitationResponse]
+    status: Literal["grounded", "insufficient_evidence", "abstained"]
     reason: str | None = None
 
 
@@ -313,5 +335,57 @@ def search_documents(
             )
             for item in result.evidence
         ],
+        reason=result.reason,
+    )
+
+
+@app.post("/api/v1/chat", response_model=ChatResponse)
+def chat_documents(
+    request: ChatRequest,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> ChatResponse:
+    qdrant_client = None
+    try:
+        qdrant_client = create_qdrant_client()
+        result: ChatResult = answer_question(
+            session=session,
+            qdrant_client=qdrant_client,
+            question=request.question,
+            tenant_id=DEV_TENANT_ID,
+            provider=create_llm_provider(),
+            embedding_provider=create_embedding_provider(),
+            index_config=IndexConfiguration.from_settings(),
+            top_k=request.top_k,
+        )
+    except GenerationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RetrievalConfigurationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RetrievalDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RetrievalQdrantError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except EmbeddingError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        if qdrant_client is not None:
+            qdrant_client.close()
+
+    citations = []
+    if result.generation is not None:
+        citations = [
+            ChatCitationResponse(
+                citation_id=item.citation_id,
+                document_id=item.evidence.document_id,
+                version=item.evidence.version,
+                page_number=item.evidence.page_number,
+                chunk_index=item.evidence.chunk_index,
+            )
+            for item in result.generation.citations
+        ]
+    return ChatResponse(
+        answer=result.answer,
+        citations=citations,
+        status=result.status,
         reason=result.reason,
     )

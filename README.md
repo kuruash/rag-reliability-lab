@@ -323,6 +323,46 @@ synchronous coordinator can later index and publish the version. Updates are
 serialized by a PostgreSQL row lock, and history responses are bounded to a
 maximum page size of 100.
 
+Grounded chat is available at `POST /api/v1/chat`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"How many days can employees work remotely?","top_k":5}'
+```
+
+It returns an answer, status, and source citations such as:
+
+```json
+{
+  "answer": "Employees may work remotely two days [C1].",
+  "citations": [{
+    "citation_id": "C1",
+    "document_id": "...",
+    "version": 1,
+    "page_number": 2,
+    "chunk_index": 0
+  }],
+  "status": "grounded",
+  "reason": null
+}
+```
+
+Chat reuses PostgreSQL-validated retrieval and never sends deleted,
+superseded, pending, incomplete, or unauthorized evidence to the LLM. Empty
+validated retrieval returns `insufficient_evidence` without calling the LLM.
+Missing or fabricated citation IDs return `abstained` with no citations; the
+application never invents replacement citations.
+
+The configured provider is an OpenAI-compatible HTTP endpoint. Set
+`RAG_LAB_LLM_API_KEY` locally and configure `RAG_LAB_LLM_BASE_URL`,
+`RAG_LAB_LLM_MODEL`, `RAG_LAB_LLM_TIMEOUT_SECONDS`,
+`RAG_LAB_LLM_MAX_OUTPUT_TOKENS`, `RAG_LAB_LLM_TEMPERATURE`, and
+`RAG_LAB_LLM_CONTEXT_MAX_CHARACTERS`. The example environment leaves the key
+blank and contains no real credential. Citation structure verifies provenance
+mapping, but does not prove that a model claim is semantically supported;
+prompt-injection resistance is not guaranteed.
+
 Stop services while retaining their data:
 
 ```bash
