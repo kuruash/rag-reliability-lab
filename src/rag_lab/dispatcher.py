@@ -57,6 +57,7 @@ class OutboxDispatcher:
                 select(OutboxEvent)
                 .where(
                     OutboxEvent.published_at.is_(None),
+                    OutboxEvent.rejected_at.is_(None),
                     or_(
                         OutboxEvent.next_attempt_at.is_(None),
                         OutboxEvent.next_attempt_at <= now,

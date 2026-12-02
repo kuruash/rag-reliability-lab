@@ -28,7 +28,7 @@ export RAG_LAB_QDRANT_HTTP_PORT RAG_LAB_QDRANT_GRPC_PORT RAG_LAB_QDRANT_URL
 export RAG_LAB_MINIO_ROOT_USER RAG_LAB_MINIO_ROOT_PASSWORD
 export RAG_LAB_MINIO_API_PORT RAG_LAB_MINIO_CONSOLE_PORT RAG_LAB_MINIO_ENDPOINT
 
-.PHONY: setup dev ingest dispatch-once dispatch-poll test lint format-check
+.PHONY: setup dev ingest dispatch-once dispatch-poll worker-once worker-poll test lint format-check
 
 setup:
 	@test -x "$(PYTHON_BIN)" || $(PYTHON) -m venv "$(VENV)"
@@ -55,6 +55,12 @@ dispatch-once:
 
 dispatch-poll:
 	@$(PYTHON_BIN) -m rag_lab.cli dispatch --poll
+
+worker-once:
+	@$(PYTHON_BIN) -m rag_lab.cli worker --once
+
+worker-poll:
+	@$(PYTHON_BIN) -m rag_lab.cli worker --poll
 
 test:
 	@$(PYTHON_BIN) -m pytest -q --junitxml=/tmp/rag-lab-pytest.xml

@@ -169,6 +169,7 @@ class IngestionJob(TimestampMixin, Base):
         CheckConstraint("attempts >= 0", name="ck_ingestion_jobs_attempts_nonnegative"),
         Index("ix_ingestion_jobs_tenant_id", "tenant_id"),
         Index("ix_ingestion_jobs_status_created_at", "status", "created_at"),
+        Index("ix_ingestion_jobs_claim_expiry", "status", "claim_expires_at"),
         Index("ix_ingestion_jobs_document_version", "document_id", "version"),
     )
 
@@ -182,6 +183,9 @@ class IngestionJob(TimestampMixin, Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     document_version: Mapped[DocumentVersion] = relationship(
         back_populates="ingestion_job",
@@ -212,6 +216,7 @@ class OutboxEvent(TimestampMixin, Base):
         CheckConstraint("attempts >= 0", name="ck_outbox_events_attempts_nonnegative"),
         Index("ix_outbox_events_unpublished_created_at", "published_at", "created_at"),
         Index("ix_outbox_events_document_version", "document_id", "version"),
+        Index("ix_outbox_events_rejected", "rejected_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -228,6 +233,7 @@ class OutboxEvent(TimestampMixin, Base):
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     job: Mapped[IngestionJob] = relationship(back_populates="outbox_event")
 

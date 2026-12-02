@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     outbox_dispatch_poll_interval_seconds: float = 2.0
     outbox_claim_lease_seconds: float = 30.0
     outbox_retry_backoff_seconds: float = 5.0
+    redis_consumer_group: str = "rag-lab-ingestion-workers"
+    redis_consumer_batch_size: int = 10
+    redis_block_timeout_ms: int = 1000
+    redis_reclaim_idle_seconds: float = 30.0
+    worker_job_lease_seconds: float = 60.0
+    worker_max_attempts: int = 3
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
@@ -85,6 +91,18 @@ class Settings(BaseSettings):
             raise ValueError("outbox_claim_lease_seconds must be greater than zero")
         if self.outbox_retry_backoff_seconds < 0:
             raise ValueError("outbox_retry_backoff_seconds must not be negative")
+        if not self.redis_consumer_group.strip():
+            raise ValueError("redis_consumer_group must not be empty")
+        if self.redis_consumer_batch_size <= 0:
+            raise ValueError("redis_consumer_batch_size must be greater than zero")
+        if self.redis_block_timeout_ms <= 0:
+            raise ValueError("redis_block_timeout_ms must be greater than zero")
+        if self.redis_reclaim_idle_seconds <= 0:
+            raise ValueError("redis_reclaim_idle_seconds must be greater than zero")
+        if self.worker_job_lease_seconds <= 0:
+            raise ValueError("worker_job_lease_seconds must be greater than zero")
+        if self.worker_max_attempts <= 0:
+            raise ValueError("worker_max_attempts must be greater than zero")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")

@@ -10,8 +10,9 @@ from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
-from rag_lab.redis_streams import RedisStreamPublisher, create_redis_client
+from rag_lab.redis_streams import RedisStreamConsumer, RedisStreamPublisher, create_redis_client
 from rag_lab.storage_clients import create_storage_clients
+from rag_lab.worker import IngestionWorker
 
 
 def _document_id(value: str) -> uuid.UUID:
@@ -41,6 +42,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode = dispatch.add_mutually_exclusive_group(required=True)
     mode.add_argument("--once", action="store_true", help="publish one bounded batch")
     mode.add_argument("--poll", action="store_true", help="poll until interrupted")
+    worker = commands.add_parser("worker", help="consume ingestion events from Redis")
+    worker_mode = worker.add_mutually_exclusive_group(required=True)
+    worker_mode.add_argument("--once", action="store_true", help="process one bounded batch")
+    worker_mode.add_argument("--poll", action="store_true", help="poll until interrupted")
     return parser
 
 
@@ -82,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_ingestion(args.document_id, args.version)
     if args.command == "dispatch":
         return run_dispatch(poll=args.poll)
+    if args.command == "worker":
+        return run_worker(poll=args.poll)
     return 2
 
 
@@ -107,6 +114,39 @@ def run_dispatch(*, poll: bool) -> int:
         return 0
     except Exception as exc:
         print(f"dispatch failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        redis_client.close()
+
+
+def run_worker(*, poll: bool) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    redis_client = create_redis_client(settings)
+    try:
+        with create_storage_clients(settings) as clients:
+            worker = IngestionWorker(
+                redis_consumer=RedisStreamConsumer(redis_client, settings),
+                object_storage=clients.object_storage,
+                qdrant_client=clients.qdrant,
+                config=settings,
+            )
+            if not poll:
+                report = worker.run_once()
+                print(
+                    f"worker complete: read={report.read} completed={report.completed} "
+                    f"acknowledged={report.acknowledged} deferred={report.deferred} "
+                    f"failed={report.failed} rejected={report.rejected}"
+                )
+                return 0 if report.failed == 0 else 1
+            stop_event = threading.Event()
+            try:
+                worker.run_poll(stop_event)
+            except KeyboardInterrupt:
+                stop_event.set()
+                print("worker stopped")
+            return 0
+    except Exception as exc:
+        print(f"worker failed: {exc}", file=sys.stderr)
         return 1
     finally:
         redis_client.close()

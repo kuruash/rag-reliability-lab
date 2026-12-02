@@ -1,0 +1,306 @@
+import json
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from rag_lab.config import Settings
+from rag_lab.dispatcher import OutboxDispatcher
+from rag_lab.ingestion.coordinator import IngestionResult
+from rag_lab.models import (
+    Document,
+    DocumentVersion,
+    IngestionJob,
+    JobStatus,
+    OutboxEvent,
+    Tenant,
+    VersionStatus,
+)
+from rag_lab.redis_streams import (
+    RedisStreamConsumer,
+    RedisStreamPublisher,
+    StreamEvent,
+    create_redis_client,
+)
+from rag_lab.worker import IngestionWorker
+
+pytestmark = pytest.mark.integration
+
+
+def make_event(session: Session) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    tenant_id = uuid.uuid4()
+    document_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    event_id = uuid.uuid4()
+    session.add(Tenant(id=tenant_id, name=f"worker-{uuid.uuid4()}"))
+    session.add(
+        Document(
+            id=document_id,
+            tenant_id=tenant_id,
+            name=f"worker-{uuid.uuid4()}.pdf",
+            desired_version=1,
+        )
+    )
+    session.add(
+        DocumentVersion(
+            document_id=document_id,
+            version=1,
+            object_key=f"documents/{document_id}/versions/1/source.pdf",
+            sha256="a" * 64,
+        )
+    )
+    session.add(
+        IngestionJob(
+            id=job_id,
+            tenant_id=tenant_id,
+            document_id=document_id,
+            version=1,
+        )
+    )
+    session.add(
+        OutboxEvent(
+            id=event_id,
+            job_id=job_id,
+            tenant_id=tenant_id,
+            document_id=document_id,
+            version=1,
+            event_type="document_version_registered",
+            payload={
+                "job_id": str(job_id),
+                "tenant_id": str(tenant_id),
+                "document_id": str(document_id),
+                "version": 1,
+                "payload_schema_version": 1,
+            },
+        )
+    )
+    session.commit()
+    return event_id, job_id, document_id
+
+
+@pytest.fixture()
+def worker_resources(database_engine):
+    stream = f"rag-lab-worker-it-{uuid.uuid4().hex}"
+    config = Settings(
+        redis_stream=stream,
+        redis_consumer_group=f"group-{uuid.uuid4().hex}",
+        redis_consumer_batch_size=5,
+        redis_block_timeout_ms=100,
+        redis_reclaim_idle_seconds=0.1,
+        worker_job_lease_seconds=1,
+        worker_max_attempts=2,
+    )
+    redis_client = create_redis_client(config)
+    try:
+        redis_client.ping()
+    except Exception as exc:
+        redis_client.close()
+        pytest.fail(f"Redis is not reachable: {exc}")
+    factory = sessionmaker(bind=database_engine, expire_on_commit=False)
+    with Session(database_engine) as session:
+        session.execute(
+            update(OutboxEvent)
+            .where(OutboxEvent.published_at.is_(None))
+            .values(published_at=datetime.now(UTC), claim_token=None, claim_expires_at=None)
+        )
+        session.commit()
+    yield factory, config, redis_client
+    redis_client.delete(stream)
+    redis_client.close()
+
+
+def test_dispatcher_event_is_consumed_and_completed(database_engine, worker_resources) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        event_id, job_id, document_id = make_event(session)
+
+    publisher = RedisStreamPublisher(redis_client, config)
+    assert (
+        OutboxDispatcher(session_factory=factory, publisher=publisher, config=config)
+        .dispatch_once()
+        .published
+        == 1
+    )
+    calls: list[uuid.UUID] = []
+
+    def coordinator(**kwargs):
+        calls.append(kwargs["job_claim_token"])
+        with kwargs["session"].begin():
+            document = kwargs["session"].get(Document, document_id)
+            version = kwargs["session"].get(DocumentVersion, (document_id, 1))
+            version.status = VersionStatus.ACTIVE
+            document.active_version = 1
+        return IngestionResult(document_id, 1, 1, "a" * 64, VersionStatus.ACTIVE)
+
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=coordinator,
+    )
+    report = worker.run_once()
+    assert report.completed == 1
+    assert report.acknowledged == 1
+    assert len(calls) == 1
+    with Session(database_engine) as session:
+        job = session.get(IngestionJob, job_id)
+        document = session.get(Document, document_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+        assert document is not None and document.active_version == 1
+
+
+def test_completed_duplicate_is_acknowledged_without_reprocessing(
+    database_engine, worker_resources
+) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, document_id = make_event(session)
+        session.execute(
+            update(IngestionJob)
+            .where(IngestionJob.id == job_id)
+            .values(status=JobStatus.COMPLETED, completed_at=datetime.now(UTC))
+        )
+        session.commit()
+        job = session.get(IngestionJob, job_id)
+        event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+        assert job is not None and event is not None
+        fields = {
+            "event_id": str(event.id),
+            "job_id": str(job.id),
+            "tenant_id": str(job.tenant_id),
+            "document_id": str(document_id),
+            "version": "1",
+            "event_type": event.event_type,
+            "payload_schema_version": "1",
+            "payload": json.dumps(event.payload),
+        }
+    message_id = redis_client.xadd(config.redis_stream, fields)
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=lambda **_: pytest.fail("completed jobs must not be reprocessed"),
+    )
+    assert worker.run_once().acknowledged == 1
+    assert redis_client.xpending(config.redis_stream, config.redis_consumer_group)["pending"] == 0
+    assert message_id
+
+
+def test_expired_job_lease_is_recovered(database_engine, worker_resources) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, _ = make_event(session)
+        session.execute(
+            update(IngestionJob)
+            .where(IngestionJob.id == job_id)
+            .values(
+                status=JobStatus.PROCESSING,
+                claim_token=uuid.uuid4(),
+                claim_expires_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+        assert event is not None
+        fields = {
+            "event_id": str(event.id),
+            "job_id": str(event.job_id),
+            "tenant_id": str(event.tenant_id),
+            "document_id": str(event.document_id),
+            "version": "1",
+            "event_type": event.event_type,
+            "payload_schema_version": "1",
+            "payload": json.dumps(event.payload),
+        }
+        session.commit()
+    redis_client.xadd(config.redis_stream, fields)
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=lambda **_: IngestionResult(
+            fields["document_id"], 1, 1, "a" * 64, VersionStatus.ACTIVE
+        ),
+    )
+    assert worker.run_once().deferred == 0
+
+
+def test_two_workers_cannot_claim_the_same_job(database_engine, worker_resources) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, document_id = make_event(session)
+        job = session.get(IngestionJob, job_id)
+        assert job is not None
+        event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+        assert event is not None
+        stream_event = StreamEvent(
+            event_id=event.id,
+            job_id=job.id,
+            tenant_id=job.tenant_id,
+            document_id=document_id,
+            version=1,
+            event_type=event.event_type,
+            payload_schema_version=1,
+            payload=event.payload,
+        )
+    workers = [
+        IngestionWorker(
+            redis_consumer=RedisStreamConsumer(redis_client, config),
+            object_storage=None,
+            qdrant_client=None,
+            session_factory=factory,
+            config=config,
+            worker_id=f"worker-{index}",
+        )
+        for index in range(2)
+    ]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        claims = list(executor.map(lambda worker: worker._claim(stream_event), workers))
+    assert sum(claim is not None and claim is not False for claim in claims) == 1
+    assert sum(claim is None for claim in claims) == 1
+
+
+def test_temporary_failure_leaves_message_pending(database_engine, worker_resources) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, _ = make_event(session)
+        event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+        assert event is not None
+        fields = {
+            "event_id": str(event.id),
+            "job_id": str(event.job_id),
+            "tenant_id": str(event.tenant_id),
+            "document_id": str(event.document_id),
+            "version": "1",
+            "event_type": event.event_type,
+            "payload_schema_version": "1",
+            "payload": __import__("json").dumps(event.payload),
+        }
+        session.commit()
+    redis_client.xadd(config.redis_stream, fields)
+
+    def failing_coordinator(**_):
+        raise RuntimeError("temporary Qdrant failure")
+
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=failing_coordinator,
+    )
+    report = worker.run_once()
+    assert report.failed == 1
+    with Session(database_engine) as session:
+        job = session.get(IngestionJob, job_id)
+        assert job is not None and job.status == JobStatus.RETRY_PENDING
+    assert redis_client.xpending(config.redis_stream, config.redis_consumer_group)["pending"] == 1

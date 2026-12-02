@@ -264,14 +264,16 @@ def ingest_document_version(
     embedding_provider: EmbeddingProvider | None = None,
     config: IndexConfiguration | None = None,
     app_settings: Settings = settings,
+    job_claim_token: uuid.UUID | None = None,
 ) -> IngestionResult:
     """Track one durable job while delegating processing to the coordinator."""
-    _update_job(
-        session,
-        document_id=document_id,
-        version=version,
-        status=JobStatus.PROCESSING,
-    )
+    if job_claim_token is None:
+        _update_job(
+            session,
+            document_id=document_id,
+            version=version,
+            status=JobStatus.PROCESSING,
+        )
     try:
         result = _ingest_document_version(
             session=session,
@@ -285,18 +287,20 @@ def ingest_document_version(
             app_settings=app_settings,
         )
     except Exception as exc:
+        if job_claim_token is None:
+            _update_job(
+                session,
+                document_id=document_id,
+                version=version,
+                status=JobStatus.RETRY_PENDING,
+                error=str(exc),
+            )
+        raise
+    if job_claim_token is None:
         _update_job(
             session,
             document_id=document_id,
             version=version,
-            status=JobStatus.RETRY_PENDING,
-            error=str(exc),
+            status=JobStatus.COMPLETED,
         )
-        raise
-    _update_job(
-        session,
-        document_id=document_id,
-        version=version,
-        status=JobStatus.COMPLETED,
-    )
     return result
