@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     worker_retry_base_seconds: float = 5.0
     worker_retry_max_seconds: float = 300.0
     worker_retry_jitter_seconds: float = 0.0
+    reconciliation_batch_size: int = 100
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
@@ -117,6 +118,8 @@ class Settings(BaseSettings):
             raise ValueError("worker_retry_max_seconds must not be less than the retry base")
         if self.worker_retry_jitter_seconds < 0:
             raise ValueError("worker_retry_jitter_seconds must not be negative")
+        if self.reconciliation_batch_size <= 0:
+            raise ValueError("reconciliation_batch_size must be greater than zero")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")

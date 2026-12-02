@@ -10,8 +10,9 @@ from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
+from rag_lab.reconciliation import QdrantReconciler, ReconciliationError
 from rag_lab.redis_streams import RedisStreamConsumer, RedisStreamPublisher, create_redis_client
-from rag_lab.storage_clients import create_storage_clients
+from rag_lab.storage_clients import create_qdrant_client, create_storage_clients
 from rag_lab.worker import IngestionWorker
 
 
@@ -46,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     worker_mode = worker.add_mutually_exclusive_group(required=True)
     worker_mode.add_argument("--once", action="store_true", help="process one bounded batch")
     worker_mode.add_argument("--poll", action="store_true", help="poll until interrupted")
+    reconcile = commands.add_parser("reconcile", help="inspect or remove obsolete Qdrant points")
+    reconcile_mode = reconcile.add_mutually_exclusive_group(required=True)
+    reconcile_mode.add_argument("--dry-run", action="store_true", help="report candidates only")
+    reconcile_mode.add_argument("--execute", action="store_true", help="delete safe candidates")
     return parser
 
 
@@ -89,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_dispatch(poll=args.poll)
     if args.command == "worker":
         return run_worker(poll=args.poll)
+    if args.command == "reconcile":
+        return run_reconcile(dry_run=args.dry_run)
     return 2
 
 
@@ -150,6 +157,29 @@ def run_worker(*, poll: bool) -> int:
         return 1
     finally:
         redis_client.close()
+
+
+def run_reconcile(*, dry_run: bool) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    qdrant_client = create_qdrant_client(settings)
+    try:
+        report = QdrantReconciler(qdrant_client=qdrant_client, config=settings).reconcile(
+            dry_run=dry_run
+        )
+        mode = "dry-run" if dry_run else "execute"
+        print(
+            f"reconcile {mode}: examined={report.examined} eligible={report.eligible} "
+            f"deleted={report.deleted} skipped={report.skipped} failed={report.failed}"
+        )
+        return 0 if report.failed == 0 else 1
+    except ReconciliationError as exc:
+        print(f"reconcile failed: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"reconcile failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        qdrant_client.close()
 
 
 if __name__ == "__main__":

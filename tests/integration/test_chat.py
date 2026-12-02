@@ -114,7 +114,13 @@ def create_active_document(database_engine, qdrant, config) -> uuid.UUID:
             tenant_id=DEV_TENANT_ID,
             config=config,
         )
-        publish_version(session, document_id, 1)
+        publish_version(
+            session,
+            document_id,
+            1,
+            tenant_id=DEV_TENANT_ID,
+            index_config_hash=config.hash,
+        )
         return document_id
 
 

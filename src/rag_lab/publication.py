@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from rag_lab.models import Document, DocumentVersion, IngestionJob, VersionStatus
+from rag_lab.models import Document, DocumentVersion, IndexManifest, IngestionJob, VersionStatus
 
 
 class PublicationError(ValueError):
@@ -15,32 +15,38 @@ def publish_version(
     document_id: uuid.UUID,
     version: int,
     *,
+    tenant_id: uuid.UUID,
+    index_config_hash: str,
     job_id: uuid.UUID | None = None,
     job_claim_token: uuid.UUID | None = None,
 ) -> None:
     """Publish an indexed current version in one transaction."""
     with session.begin():
-        document = session.execute(
-            select(Document).where(Document.id == document_id).with_for_update()
-        ).scalar_one()
+        document_query = select(Document).where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+        )
+        document = session.execute(document_query.with_for_update()).scalar_one_or_none()
+        if document is None:
+            raise PublicationError("document does not exist for the expected tenant")
 
         if (job_id is None) != (job_claim_token is None):
             raise PublicationError("job ownership must include both job ID and claim token")
         if job_id is not None and job_claim_token is not None:
-            job = session.execute(
-                select(IngestionJob)
-                .where(
-                    IngestionJob.id == job_id,
-                    IngestionJob.document_id == document_id,
-                    IngestionJob.version == version,
-                    IngestionJob.status == "processing",
-                    IngestionJob.claim_token == job_claim_token,
-                    IngestionJob.claim_expires_at > func.now(),
-                )
-                .with_for_update()
-            ).scalar_one_or_none()
+            job_query = select(IngestionJob).where(
+                IngestionJob.id == job_id,
+                IngestionJob.document_id == document_id,
+                IngestionJob.version == version,
+                IngestionJob.status == "processing",
+                IngestionJob.claim_token == job_claim_token,
+                IngestionJob.claim_expires_at > func.now(),
+            )
+            job_query = job_query.where(IngestionJob.tenant_id == tenant_id)
+            job = session.execute(job_query.with_for_update()).scalar_one_or_none()
             if job is None:
                 raise PublicationError("worker no longer owns the ingestion job")
+        if session.get(IndexManifest, (document_id, version, index_config_hash)) is None:
+            raise PublicationError("verified index manifest is missing")
         candidate = session.execute(
             select(DocumentVersion)
             .where(

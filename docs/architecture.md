@@ -130,10 +130,13 @@ document/version context by retrieving the immutable MinIO object, verifying
 its checksum, parsing and chunking it, generating embeddings, indexing and
 verifying Qdrant points, and confirming the matching index manifest. It then
 uses the transactional publication operation to transition `indexed` to
-`active`. Publication still requires the version to be the latest desired
-version on a non-deleted document. Failed processing leaves the version
-pending; failed publication leaves a verified replacement indexed while
-preserving the previous active version.
+`active`. Coordinator-driven publication supplies the expected tenant and
+verified index-configuration hash; worker-driven publication additionally
+requires the current unexpired PostgreSQL job claim token. Publication still
+requires the version to be the latest desired version on a non-deleted
+document. Failed processing leaves the version pending; failed publication
+leaves a verified replacement indexed while preserving the previous active
+version.
 
 For the synchronous Phase 2 local workflow, developers invoke
 `python -m rag_lab.cli ingest --document-id UUID --version N` or
@@ -167,6 +170,30 @@ publication is not claimed.
 The stream message fields are `event_id`, `job_id`, `tenant_id`,
 `document_id`, `version`, `event_type`, `payload_schema_version`, and a
 canonical JSON `payload`. Payload identity is validated before `XADD`.
+
+### Derived-index reconciliation
+
+Qdrant is derived state and cannot participate in the PostgreSQL publication
+transaction. A partial upsert may therefore leave points for a pending or
+failed attempt, and superseded or logically deleted documents may retain
+physical points after they become invisible to retrieval. The bounded
+reconciler scans only the configured collection and requires complete tenant,
+document, version, and index-configuration payload identity.
+
+PostgreSQL is the source of truth for cleanup eligibility. Pending,
+processing, and retry-pending jobs are protected. Superseded versions,
+terminally failed jobs, deleted documents without in-flight work, and old
+configuration points on an active version with an approved current manifest
+may be deleted. Current approved active points are never candidates.
+
+For each candidate, the reconciler locks the document, version, and job rows
+in PostgreSQL and revalidates eligibility. Execute-mode Qdrant deletion occurs
+while those locks are held; publication and job claiming use compatible lock
+ordering. A failed delete changes no PostgreSQL state and remains eligible for
+a later bounded run. Dry-run uses the same authorization checks without a
+Qdrant mutation. Cleanup is physical maintenance only: retrieval becomes
+unsafe only if PostgreSQL state changes, and read-time validation remains
+mandatory.
 
 ### Document version states
 
