@@ -85,6 +85,9 @@ The storage abstraction should support an S3-compatible service later.
 
 Redis Streams delivers asynchronous indexing jobs to Python worker processes.
 
+Phase 3 Step 2 provides the dispatcher that publishes persisted outbox events
+to a named Redis stream. Consumers and workers are still deferred.
+
 Workers perform parsing, chunking, embedding generation, indexing, and verification.
 
 The system assumes at-least-once delivery. Workers must tolerate duplicate processing.
@@ -152,7 +155,18 @@ compensation deletes the object and logs reconciliation if cleanup fails.
 
 This prevents a successful database update from silently losing its indexing request if queue publishing fails.
 
-The dispatcher may publish an event more than once. Consumers must therefore be idempotent.
+The dispatcher claims unpublished events with short PostgreSQL transactions,
+`FOR UPDATE SKIP LOCKED`, a lease token, and an expiration time. It commits
+the claim before making the Redis call, then acknowledges `published_at` in a
+second conditional transaction only after `XADD` succeeds. Redis failures clear
+the lease and schedule a retry. An expired lease is reclaimable after a
+dispatcher crash. A crash after `XADD` but before acknowledgment can publish a
+duplicate message; the stable outbox event ID is preserved, so exactly-once
+publication is not claimed.
+
+The stream message fields are `event_id`, `job_id`, `tenant_id`,
+`document_id`, `version`, `event_type`, `payload_schema_version`, and a
+canonical JSON `payload`. Payload identity is validated before `XADD`.
 
 ### Document version states
 

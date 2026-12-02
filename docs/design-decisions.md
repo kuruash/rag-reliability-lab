@@ -285,6 +285,28 @@ path during this transition.
 **Reconsider if:** A later delivery mechanism requires a different event
 partitioning or job identity model.
 
+## ADR-017 — Lease-based outbox dispatch to Redis Streams
+
+**Status:** Accepted
+
+**Decision:** Use Redis Streams as the Phase 3 transport and dispatch
+unpublished PostgreSQL outbox events through short lease-based claims. Claims
+use PostgreSQL row locking with `SKIP LOCKED`; Redis publication occurs outside
+the database transaction, followed by conditional acknowledgment.
+
+**Reasoning:** The database remains authoritative for delivery intent and
+publication tracking. Leases allow multiple dispatchers to work concurrently
+and allow expired claims to recover after a crash without holding database
+locks during network calls.
+
+**Tradeoff:** A crash after Redis accepts `XADD` and before acknowledgment can
+produce duplicate messages. Stable outbox event IDs make duplicates
+identifiable, but exactly-once publication is not promised. Consumers must be
+idempotent.
+
+**Reconsider if:** Delivery volume or operational requirements justify a
+different transport or a separate durable scheduling service.
+
 ## Open design questions
 
 The following decisions are not yet finalized:
