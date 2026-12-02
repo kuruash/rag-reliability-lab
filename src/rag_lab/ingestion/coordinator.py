@@ -182,6 +182,8 @@ def _ingest_document_version(
     embedding_provider: EmbeddingProvider | None = None,
     config: IndexConfiguration | None = None,
     app_settings: Settings = settings,
+    job_id: uuid.UUID | None = None,
+    job_claim_token: uuid.UUID | None = None,
 ) -> IngestionResult:
     """Synchronously ingest, verify, and publish one trusted document version."""
     _require_clean_session(session)
@@ -240,7 +242,13 @@ def _ingest_document_version(
         )
 
     try:
-        publish_version(session, document_id, version)
+        publish_version(
+            session,
+            document_id,
+            version,
+            job_id=job_id,
+            job_claim_token=job_claim_token,
+        )
     except PublicationError as exc:
         raise IngestionPublicationError(str(exc)) from exc
 
@@ -264,6 +272,7 @@ def ingest_document_version(
     embedding_provider: EmbeddingProvider | None = None,
     config: IndexConfiguration | None = None,
     app_settings: Settings = settings,
+    job_id: uuid.UUID | None = None,
     job_claim_token: uuid.UUID | None = None,
 ) -> IngestionResult:
     """Track one durable job while delegating processing to the coordinator."""
@@ -285,6 +294,8 @@ def ingest_document_version(
             embedding_provider=embedding_provider,
             config=config,
             app_settings=app_settings,
+            job_id=job_id,
+            job_claim_token=job_claim_token,
         )
     except Exception as exc:
         if job_claim_token is None:

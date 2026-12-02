@@ -386,8 +386,12 @@ after a durable completed or terminal-failure state exists. It reclaims stale
 Redis pending messages with `XAUTOCLAIM`. A crash after indexing but before
 acknowledgment can repeat coordinator execution; deterministic Qdrant point
 IDs and publication checks make that repetition safe, but exactly-once
-execution is not claimed. Temporary failures remain pending and are bounded
-by `RAG_LAB_WORKER_MAX_ATTEMPTS`.
+execution is not claimed. A heartbeat renews leases during parsing and
+embedding. Temporary failures are classified and scheduled with bounded
+exponential backoff using `next_attempt_at`; they remain pending until that
+time and are bounded by `RAG_LAB_WORKER_MAX_ATTEMPTS`. Permanent processing,
+source-integrity, and stale-publication failures become visible terminal
+`failed` jobs through `GET /api/v1/jobs/<job-id>`.
 
 Grounded chat is available at `POST /api/v1/chat`:
 

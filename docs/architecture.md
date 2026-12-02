@@ -85,8 +85,8 @@ The storage abstraction should support an S3-compatible service later.
 
 Redis Streams delivers asynchronous indexing jobs to Python worker processes.
 
-Phase 3 Step 2 provides the dispatcher that publishes persisted outbox events
-to a named Redis stream. Consumers and workers are still deferred.
+Phase 3 Steps 2 and 3 provide the dispatcher and consumer-group worker that
+publish and process persisted outbox events on a named Redis stream.
 
 Workers perform parsing, chunking, embedding generation, indexing, and verification.
 
@@ -142,9 +142,9 @@ PostgreSQL, MinIO, and Qdrant clients, uses the seeded development tenant, and
 delegates all processing to the existing coordinator. It is intentionally not
 a public ingestion API; Redis Streams and worker delivery remain Phase 3.
 
-Once asynchronous ingestion is implemented, the outbox dispatcher will
-deliver these durable events to Redis Streams. Until then, the job remains
-pending until the local synchronous CLI/coordinator is invoked.
+The outbox dispatcher delivers these durable events to Redis Streams. The
+consumer-group worker must be started explicitly; Compose does not start it
+automatically. The synchronous CLI remains available for local diagnostics.
 
 ### Transactional outbox
 
@@ -477,9 +477,15 @@ The current Phase 3 worker consumes `rag-lab-ingestion` through the configured
 Redis consumer group. It creates the group at stream ID `0-0`, reads new
 messages with `XREADGROUP`, and reclaims idle pending messages with
 `XAUTOCLAIM`. Each valid event is matched to its PostgreSQL job and claimed
-with a lease token. The worker invokes the existing coordinator and uses a
-conditional token check to persist completion or retryable/terminal failure.
-`XACK` follows that durable outcome, never the start of processing. A crash
+with a lease token. A separate heartbeat session renews the lease while the
+coordinator parses, embeds, and indexes. Completion, retry, and publication
+updates require the active token and an unexpired lease.
+
+Temporary failures use PostgreSQL `next_attempt_at` with bounded exponential
+backoff, optional jitter, and a maximum attempt count. Redis pending-message
+recovery never bypasses that timestamp. Permanent processing, integrity, and
+stale-publication failures become terminal `failed` jobs. `XACK` follows a
+durable completed or terminal outcome, never the start of processing. A crash
 before acknowledgment may cause duplicate delivery; deterministic indexing and
 version publication make the duplicate safe, but processing is at-least-once,
 not exactly-once. Malformed events that can be associated with an outbox row

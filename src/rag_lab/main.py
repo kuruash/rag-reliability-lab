@@ -135,6 +135,7 @@ class JobResponse(BaseModel):
     next_attempt_at: datetime | None
     started_at: datetime | None
     completed_at: datetime | None
+    failed_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -263,6 +264,7 @@ def get_job(
         next_attempt_at=job.next_attempt_at,
         started_at=job.started_at,
         completed_at=job.completed_at,
+        failed_at=job.failed_at,
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
