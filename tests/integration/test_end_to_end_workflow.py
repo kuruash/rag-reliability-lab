@@ -135,8 +135,9 @@ def test_complete_upload_ingest_search_chat_update_workflow(workflow_resources) 
             "file": (f"workflow-{uuid.uuid4()}.pdf", make_pdf("version one"), "application/pdf")
         },
     )
-    assert upload.status_code == 201
+    assert upload.status_code == 202
     document_id = uuid.UUID(upload.json()["document_id"])
+    job_one_id = uuid.UUID(upload.json()["job_id"])
     with Session(database_engine) as session:
         version_one = session.get(DocumentVersion, (document_id, 1))
         assert version_one is not None and version_one.status == VersionStatus.PENDING
@@ -146,6 +147,7 @@ def test_complete_upload_ingest_search_chat_update_workflow(workflow_resources) 
 
     ingest(database_engine, object_storage, qdrant, document_id, 1)
     assert client.get(f"/api/v1/documents/{document_id}").json()["active_version"] == 1
+    assert client.get(f"/api/v1/jobs/{job_one_id}").json()["status"] == "completed"
     search_one = client.post("/api/v1/search", json={"query": "version", "top_k": 5})
     assert {item["version"] for item in search_one.json()["evidence"]} == {1}
     chat_one = client.post("/api/v1/chat", json={"question": "What does it say?"})
@@ -156,7 +158,8 @@ def test_complete_upload_ingest_search_chat_update_workflow(workflow_resources) 
         f"/api/v1/documents/{document_id}",
         files={"file": ("workflow-v2.pdf", make_pdf("version two"), "application/pdf")},
     )
-    assert update.status_code == 201
+    assert update.status_code == 202
+    job_two_id = uuid.UUID(update.json()["job_id"])
     pending = client.get(f"/api/v1/documents/{document_id}").json()
     assert pending["desired_version"] == 2
     assert pending["active_version"] == 1
@@ -171,6 +174,7 @@ def test_complete_upload_ingest_search_chat_update_workflow(workflow_resources) 
     ingest(database_engine, object_storage, qdrant, document_id, 2)
     active = client.get(f"/api/v1/documents/{document_id}").json()
     assert active["active_version"] == 2
+    assert client.get(f"/api/v1/jobs/{job_two_id}").json()["status"] == "completed"
     search_two = client.post("/api/v1/search", json={"query": "version", "top_k": 5})
     assert {item["version"] for item in search_two.json()["evidence"]} == {2}
     chat_two = client.post("/api/v1/chat", json={"question": "What does it say?"})

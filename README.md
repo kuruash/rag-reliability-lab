@@ -227,12 +227,19 @@ curl -X POST http://127.0.0.1:8000/api/v1/documents \
   -F 'file=@example.pdf;type=application/pdf'
 ```
 
-It returns `201 Created` with `document_id`, `version`, and `status: "pending"`.
-The original bytes are stored in the configured MinIO bucket and the matching
-PostgreSQL document/version rows are created with `active_version` unset. This
-step does not start ingestion and does not return a job ID; asynchronous
-processing is deferred to Phase 3. The development endpoint uses the seeded
-local tenant identity and ignores client-supplied tenant IDs.
+It returns `202 Accepted` with `document_id`, `version`, `job_id`, and
+`status: "pending"`. The original bytes are stored in the configured MinIO
+bucket and the matching PostgreSQL document/version, ingestion job, and
+transactional outbox rows are committed atomically with `active_version`
+unset. Redis delivery and automatic processing are not implemented yet; the
+job remains pending until the local CLI is invoked. The development endpoint
+uses the seeded local tenant identity and ignores client-supplied tenant IDs.
+
+Inspect a durable job without claiming that it is running:
+
+```bash
+curl http://127.0.0.1:8000/api/v1/jobs/<job-id>
+```
 
 Phase 2 Step 2 provides pure PDF parsing and text chunking helpers for the
 future ingestion worker. Parsing uses `pypdf` and returns one immutable record
@@ -333,9 +340,9 @@ curl 'http://127.0.0.1:8000/api/v1/documents/<document-id>/versions?limit=50&off
 An update stores a new immutable `pending` version and advances
 `desired_version`; it does not change `active_version` or search results. The
 previous active version remains visible while the replacement is processed.
-The update endpoint returns HTTP 201 with version metadata and does not run
-indexing or claim that asynchronous processing has started. The internal
-synchronous coordinator can later index and publish the version. Updates are
+The update endpoint returns HTTP 202 with version metadata and a `job_id`; it
+does not run indexing or claim that asynchronous processing has started. The
+internal synchronous coordinator can later index and publish the version. Updates are
 serialized by a PostgreSQL row lock, and history responses are bounded to a
 maximum page size of 100.
 

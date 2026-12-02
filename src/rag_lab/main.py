@@ -25,7 +25,7 @@ from rag_lab.documents import (
 from rag_lab.embeddings import EmbeddingError, create_embedding_provider
 from rag_lab.generation import GenerationError, create_llm_provider
 from rag_lab.indexing import IndexConfiguration
-from rag_lab.models import Document, DocumentVersion
+from rag_lab.models import Document, DocumentVersion, IngestionJob, JobStatus
 from rag_lab.retrieval import (
     RetrievalConfigurationError,
     RetrievalDatabaseError,
@@ -46,6 +46,18 @@ class DocumentUploadResponse(BaseModel):
     document_id: UUID
     version: int
     status: Literal["pending"]
+    job_id: UUID
+
+
+class DocumentUpdateResponse(BaseModel):
+    document_id: UUID
+    version: int
+    status: Literal["pending"]
+    job_id: UUID
+    object_key: str
+    sha256: str
+    created_at: datetime
+    updated_at: datetime
 
 
 class SearchRequest(BaseModel):
@@ -113,10 +125,24 @@ class DocumentVersionHistoryResponse(BaseModel):
     offset: int
 
 
+class JobResponse(BaseModel):
+    job_id: UUID
+    document_id: UUID
+    version: int
+    status: JobStatus
+    attempts: int
+    last_error: str | None
+    next_attempt_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
 @app.post(
     "/api/v1/documents",
     response_model=DocumentUploadResponse,
-    status_code=status.HTTP_201_CREATED,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def upload_document(
     file: UploadFile = File(...),  # noqa: B008
@@ -153,13 +179,14 @@ async def upload_document(
         document_id=stored_document.document_id,
         version=stored_document.version,
         status="pending",
+        job_id=stored_document.job_id,
     )
 
 
 @app.put(
     "/api/v1/documents/{document_id}",
-    response_model=DocumentVersionResponse,
-    status_code=status.HTTP_201_CREATED,
+    response_model=DocumentUpdateResponse,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def update_document(
     document_id: UUID,
@@ -200,16 +227,45 @@ async def update_document(
         )
         if version_record is None:
             raise HTTPException(status_code=500, detail="replacement version was not persisted")
-        response = DocumentVersionResponse(
+        response = DocumentUpdateResponse(
             document_id=stored_version.document_id,
             version=version_record.version,
             status=version_record.status,
+            job_id=stored_version.job_id,
             object_key=version_record.object_key,
             sha256=version_record.sha256,
             created_at=version_record.created_at,
             updated_at=version_record.updated_at,
         )
     return response
+
+
+@app.get("/api/v1/jobs/{job_id}", response_model=JobResponse)
+def get_job(
+    job_id: UUID,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> JobResponse:
+    job = session.execute(
+        select(IngestionJob).where(
+            IngestionJob.id == job_id,
+            IngestionJob.tenant_id == DEV_TENANT_ID,
+        )
+    ).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return JobResponse(
+        job_id=job.id,
+        document_id=job.document_id,
+        version=job.version,
+        status=job.status,
+        attempts=job.attempts,
+        last_error=job.last_error,
+        next_attempt_at=job.next_attempt_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
 
 
 @app.get("/api/v1/documents/{document_id}", response_model=DocumentResponse)
