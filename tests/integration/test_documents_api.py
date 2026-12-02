@@ -3,14 +3,25 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+import rag_lab.documents as documents_module
 from rag_lab import main as main_module
 from rag_lab.config import settings
 from rag_lab.db import get_session
 from rag_lab.documents import DEV_TENANT_ID
-from rag_lab.models import Document, DocumentVersion, Tenant, User, VersionStatus
+from rag_lab.models import (
+    Document,
+    DocumentVersion,
+    IngestionJob,
+    JobStatus,
+    OutboxEvent,
+    Tenant,
+    User,
+    VersionStatus,
+)
 from rag_lab.storage_clients import create_minio_client
 
 pytestmark = pytest.mark.integration
@@ -56,10 +67,11 @@ def test_upload_creates_pending_version_and_stores_source(upload_client, session
         files={"file": (filename, content, "application/pdf")},
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     payload = response.json()
     assert payload["version"] == 1
     assert payload["status"] == "pending"
+    assert uuid.UUID(payload["job_id"])
 
     document_id = uuid.UUID(payload["document_id"])
     document = session.get(Document, document_id)
@@ -74,6 +86,20 @@ def test_upload_creates_pending_version_and_stores_source(upload_client, session
     assert version.status == VersionStatus.PENDING
     assert version.object_key == f"documents/{document_id}/versions/1/source.pdf"
     assert version.sha256 == hashlib.sha256(content).hexdigest()
+    job = session.get(IngestionJob, uuid.UUID(payload["job_id"]))
+    assert job is not None
+    assert job.document_id == document_id
+    assert job.version == 1
+    assert job.tenant_id == DEV_TENANT_ID
+    assert job.status == JobStatus.PENDING
+    event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job.id))
+    assert event is not None
+    assert event.event_type == "document_version_registered"
+    assert event.published_at is None
+    assert event.payload["job_id"] == str(job.id)
+    job_response = client.get(f"/api/v1/jobs/{job.id}")
+    assert job_response.status_code == 200
+    assert job_response.json()["status"] == "pending"
     assert session.scalar(select(Tenant).where(Tenant.id == DEV_TENANT_ID)) is not None
     assert session.scalar(select(User).where(User.tenant_id == DEV_TENANT_ID)) is not None
 
@@ -125,7 +151,7 @@ def test_upload_uses_trusted_development_tenant(upload_client, session: Session)
         files={"file": (filename, pdf_bytes(), "application/pdf")},
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     document = session.get(Document, uuid.UUID(response.json()["document_id"]))
     assert document is not None
     assert document.tenant_id == DEV_TENANT_ID
@@ -139,7 +165,7 @@ def test_duplicate_database_write_cleans_up_uploaded_object(upload_client) -> No
         "/api/v1/documents",
         files={"file": (filename, pdf_bytes(), "application/pdf")},
     )
-    assert first.status_code == 201
+    assert first.status_code == 202
 
     object_storage = create_minio_client()
     try:
@@ -180,3 +206,92 @@ def test_storage_failure_returns_clear_error(upload_client, monkeypatch) -> None
 
     assert response.status_code == 502
     assert response.json()["detail"] == "unable to store the PDF in object storage"
+
+
+def test_database_failure_rolls_back_version_job_and_outbox(upload_client, session, monkeypatch):
+    client, bucket = upload_client
+    filename = f"atomic-{uuid.uuid4()}.pdf"
+    before_documents = session.scalar(select(func.count()).select_from(Document))
+    before_jobs = session.scalar(select(func.count()).select_from(IngestionJob))
+    before_events = session.scalar(select(func.count()).select_from(OutboxEvent))
+
+    def fail_registration(*args, **kwargs):
+        raise SQLAlchemyError("injected registration failure")
+
+    monkeypatch.setattr(documents_module, "_register_ingestion_job", fail_registration)
+    response = client.post(
+        "/api/v1/documents",
+        files={"file": (filename, pdf_bytes(), "application/pdf")},
+    )
+
+    assert response.status_code == 500
+    assert session.scalar(select(Document).where(Document.name == filename)) is None
+    assert session.scalar(select(func.count()).select_from(Document)) == before_documents
+    assert session.scalar(select(func.count()).select_from(IngestionJob)) == before_jobs
+    assert session.scalar(select(func.count()).select_from(OutboxEvent)) == before_events
+    object_storage = create_minio_client()
+    try:
+        assert object_storage.list_objects_v2(Bucket=bucket).get("Contents", []) == []
+    finally:
+        object_storage.close()
+
+
+def test_outbox_event_is_unique_per_job(upload_client, session):
+    client, _ = upload_client
+    response = client.post(
+        "/api/v1/documents",
+        files={"file": (f"event-{uuid.uuid4()}.pdf", pdf_bytes(), "application/pdf")},
+    )
+    job_id = uuid.UUID(response.json()["job_id"])
+    event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+    assert event is not None
+    duplicate = OutboxEvent(
+        id=uuid.uuid4(),
+        job_id=event.job_id,
+        tenant_id=event.tenant_id,
+        document_id=event.document_id,
+        version=event.version,
+        event_type=event.event_type,
+        payload=event.payload,
+    )
+    session.add(duplicate)
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.rollback()
+
+
+def test_job_status_is_tenant_scoped(upload_client, session):
+    client, _ = upload_client
+    other_tenant_id = uuid.uuid4()
+    other_document_id = uuid.uuid4()
+    other_job_id = uuid.uuid4()
+    session.add(Tenant(id=other_tenant_id, name=f"job-owner-{uuid.uuid4()}"))
+    session.add(
+        Document(
+            id=other_document_id,
+            tenant_id=other_tenant_id,
+            name=f"other-job-{uuid.uuid4()}.pdf",
+            desired_version=1,
+        )
+    )
+    session.add(
+        DocumentVersion(
+            document_id=other_document_id,
+            version=1,
+            object_key=f"documents/{other_document_id}/versions/1/source.pdf",
+            sha256="0" * 64,
+            status=VersionStatus.PENDING,
+        )
+    )
+    session.add(
+        IngestionJob(
+            id=other_job_id,
+            tenant_id=other_tenant_id,
+            document_id=other_document_id,
+            version=1,
+            status=JobStatus.PENDING,
+        )
+    )
+    session.commit()
+
+    assert client.get(f"/api/v1/jobs/{other_job_id}").status_code == 404

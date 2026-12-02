@@ -1,6 +1,7 @@
 import hashlib
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from botocore.client import BaseClient
 from qdrant_client import QdrantClient
@@ -11,7 +12,14 @@ from rag_lab.chunking import chunk_pages
 from rag_lab.config import Settings, settings
 from rag_lab.embeddings import EmbeddingProvider, create_embedding_provider
 from rag_lab.indexing import IndexConfiguration, IndexingError, index_chunks
-from rag_lab.models import Document, DocumentVersion, IndexManifest, VersionStatus
+from rag_lab.models import (
+    Document,
+    DocumentVersion,
+    IndexManifest,
+    IngestionJob,
+    JobStatus,
+    VersionStatus,
+)
 from rag_lab.parsing import PdfProcessingError, parse_pdf
 from rag_lab.publication import PublicationError, publish_version
 
@@ -133,7 +141,37 @@ def _verify_manifest(
         return manifest.index_config_hash, document_version.status
 
 
-def ingest_document_version(
+def _update_job(
+    session: Session,
+    *,
+    document_id: uuid.UUID,
+    version: int,
+    status: JobStatus,
+    error: str | None = None,
+) -> None:
+    with session.begin():
+        job = session.scalar(
+            select(IngestionJob).where(
+                IngestionJob.document_id == document_id,
+                IngestionJob.version == version,
+            )
+        )
+        if job is None:
+            return
+        job.status = status
+        if status == JobStatus.PROCESSING:
+            job.attempts += 1
+            job.started_at = datetime.now(UTC)
+            job.completed_at = None
+            job.last_error = None
+        elif status == JobStatus.COMPLETED:
+            job.completed_at = datetime.now(UTC)
+            job.last_error = None
+        else:
+            job.last_error = error
+
+
+def _ingest_document_version(
     *,
     session: Session,
     object_storage: BaseClient,
@@ -213,3 +251,52 @@ def ingest_document_version(
         index_config_hash=index_config_hash,
         status=VersionStatus.ACTIVE,
     )
+
+
+def ingest_document_version(
+    *,
+    session: Session,
+    object_storage: BaseClient,
+    qdrant_client: QdrantClient,
+    document_id: uuid.UUID,
+    version: int,
+    tenant_id: uuid.UUID,
+    embedding_provider: EmbeddingProvider | None = None,
+    config: IndexConfiguration | None = None,
+    app_settings: Settings = settings,
+) -> IngestionResult:
+    """Track one durable job while delegating processing to the coordinator."""
+    _update_job(
+        session,
+        document_id=document_id,
+        version=version,
+        status=JobStatus.PROCESSING,
+    )
+    try:
+        result = _ingest_document_version(
+            session=session,
+            object_storage=object_storage,
+            qdrant_client=qdrant_client,
+            document_id=document_id,
+            version=version,
+            tenant_id=tenant_id,
+            embedding_provider=embedding_provider,
+            config=config,
+            app_settings=app_settings,
+        )
+    except Exception as exc:
+        _update_job(
+            session,
+            document_id=document_id,
+            version=version,
+            status=JobStatus.RETRY_PENDING,
+            error=str(exc),
+        )
+        raise
+    _update_job(
+        session,
+        document_id=document_id,
+        version=version,
+        status=JobStatus.COMPLETED,
+    )
+    return result

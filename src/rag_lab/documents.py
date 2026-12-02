@@ -11,7 +11,16 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from rag_lab.config import Settings, settings
-from rag_lab.models import Document, DocumentVersion, Tenant, User, VersionStatus
+from rag_lab.models import (
+    Document,
+    DocumentVersion,
+    IngestionJob,
+    JobStatus,
+    OutboxEvent,
+    Tenant,
+    User,
+    VersionStatus,
+)
 from rag_lab.storage_clients import StorageConnectionError, ensure_minio_bucket
 
 logger = logging.getLogger(__name__)
@@ -53,6 +62,7 @@ class StoredDocument:
     document_id: uuid.UUID
     version: int
     status: VersionStatus
+    job_id: uuid.UUID
 
 
 @dataclass(frozen=True)
@@ -62,6 +72,43 @@ class StoredDocumentVersion:
     status: VersionStatus
     desired_version: int
     active_version: int | None
+    job_id: uuid.UUID
+
+
+def _register_ingestion_job(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    document_id: uuid.UUID,
+    version: int,
+) -> uuid.UUID:
+    job_id = uuid.uuid4()
+    session.add(
+        IngestionJob(
+            id=job_id,
+            tenant_id=tenant_id,
+            document_id=document_id,
+            version=version,
+            status=JobStatus.PENDING,
+        )
+    )
+    session.add(
+        OutboxEvent(
+            id=uuid.uuid4(),
+            job_id=job_id,
+            tenant_id=tenant_id,
+            document_id=document_id,
+            version=version,
+            event_type="document_version_registered",
+            payload={
+                "job_id": str(job_id),
+                "tenant_id": str(tenant_id),
+                "document_id": str(document_id),
+                "version": version,
+            },
+        )
+    )
+    return job_id
 
 
 def document_name_from_filename(filename: str | None) -> str:
@@ -163,6 +210,12 @@ def store_document_upload(
                 status=VersionStatus.PENDING,
             )
             session.add_all([document, document_version])
+            job_id = _register_ingestion_job(
+                session,
+                tenant_id=tenant.id,
+                document_id=document_id,
+                version=version,
+            )
             session.flush()
     except IntegrityError as exc:
         _cleanup_object(object_storage, bucket, object_key)
@@ -175,7 +228,12 @@ def store_document_upload(
             "document metadata could not be persisted; the uploaded object was cleaned up"
         ) from exc
 
-    return StoredDocument(document_id=document_id, version=version, status=VersionStatus.PENDING)
+    return StoredDocument(
+        document_id=document_id,
+        version=version,
+        status=VersionStatus.PENDING,
+        job_id=job_id,
+    )
 
 
 def store_document_replacement(
@@ -233,6 +291,12 @@ def store_document_replacement(
                 )
             )
             document.desired_version = version
+            job_id = _register_ingestion_job(
+                session,
+                tenant_id=tenant_id,
+                document_id=document_id,
+                version=version,
+            )
             session.flush()
             desired_version = document.desired_version
             active_version = document.active_version
@@ -255,4 +319,5 @@ def store_document_replacement(
         status=VersionStatus.PENDING,
         desired_version=desired_version,
         active_version=active_version,
+        job_id=job_id,
     )

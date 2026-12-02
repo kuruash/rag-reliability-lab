@@ -108,7 +108,7 @@ def create_document(client: TestClient, content: bytes) -> uuid.UUID:
         "/api/v1/documents",
         files={"file": (f"source-{uuid.uuid4()}.pdf", content, "application/pdf")},
     )
-    assert response.status_code == 201
+    assert response.status_code == 202
     return uuid.UUID(response.json()["document_id"])
 
 
@@ -143,7 +143,7 @@ def test_update_history_and_search_lifecycle(lifecycle_resources) -> None:
         f"/api/v1/documents/{document_id}",
         files={"file": ("replacement.pdf", make_pdf("version two"), "application/pdf")},
     )
-    assert update.status_code == 201
+    assert update.status_code == 202
     assert update.json()["version"] == 2
     assert update.json()["status"] == "pending"
 
@@ -194,7 +194,7 @@ def test_failed_replacement_preserves_previous_active_version(lifecycle_resource
         f"/api/v1/documents/{document_id}",
         files={"file": ("replacement.pdf", make_pdf("failed version"), "application/pdf")},
     )
-    assert update.status_code == 201
+    assert update.status_code == 202
 
     with pytest.raises(IngestionError):
         ingest(
@@ -302,7 +302,7 @@ def test_replacement_metadata_remains_immutable(lifecycle_resources) -> None:
         f"/api/v1/documents/{document_id}",
         files={"file": ("replacement.pdf", make_pdf("replacement"), "application/pdf")},
     )
-    assert update.status_code == 201
+    assert update.status_code == 202
     with Session(database_engine) as session:
         version = session.get(DocumentVersion, (document_id, 2))
         assert version is not None
@@ -329,14 +329,14 @@ def test_older_completed_version_cannot_overwrite_newer_active_version(lifecycle
             f"/api/v1/documents/{document_id}",
             files={"file": ("v2.pdf", make_pdf("version two"), "application/pdf")},
         ).status_code
-        == 201
+        == 202
     )
     assert (
         client.put(
             f"/api/v1/documents/{document_id}",
             files={"file": ("v3.pdf", make_pdf("version three"), "application/pdf")},
         ).status_code
-        == 201
+        == 202
     )
 
     ingest(database_engine, object_storage, qdrant, config, document_id, 3)

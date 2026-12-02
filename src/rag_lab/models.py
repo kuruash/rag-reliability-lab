@@ -10,10 +10,12 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -28,6 +30,14 @@ class VersionStatus(enum.StrEnum):
     INDEXED = "indexed"
     ACTIVE = "active"
     SUPERSEDED = "superseded"
+    FAILED = "failed"
+
+
+class JobStatus(enum.StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    RETRY_PENDING = "retry_pending"
+    COMPLETED = "completed"
     FAILED = "failed"
 
 
@@ -135,6 +145,87 @@ class DocumentVersion(TimestampMixin, Base):
         back_populates="document_version",
         cascade="all, delete-orphan",
     )
+    ingestion_job: Mapped["IngestionJob | None"] = relationship(
+        back_populates="document_version",
+        uselist=False,
+        foreign_keys=lambda: [IngestionJob.document_id, IngestionJob.version],
+    )
+
+
+class IngestionJob(TimestampMixin, Base):
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "version"],
+            ["document_versions.document_id", "document_versions.version"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
+        UniqueConstraint("document_id", "version", name="uq_ingestion_jobs_document_version"),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'retry_pending', 'completed', 'failed')",
+            name="ck_ingestion_jobs_status",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_ingestion_jobs_attempts_nonnegative"),
+        Index("ix_ingestion_jobs_tenant_id", "tenant_id"),
+        Index("ix_ingestion_jobs_status_created_at", "status", "created_at"),
+        Index("ix_ingestion_jobs_document_version", "document_id", "version"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[JobStatus] = mapped_column(String(32), nullable=False, default=JobStatus.PENDING)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    document_version: Mapped[DocumentVersion] = relationship(
+        back_populates="ingestion_job",
+        foreign_keys=[document_id, version],
+    )
+    outbox_event: Mapped["OutboxEvent"] = relationship(
+        back_populates="job", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class OutboxEvent(TimestampMixin, Base):
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "version"],
+            ["document_versions.document_id", "document_versions.version"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
+        ForeignKeyConstraint(["job_id"], ["ingestion_jobs.id"], ondelete="CASCADE"),
+        UniqueConstraint("job_id", name="uq_outbox_events_job_id"),
+        UniqueConstraint(
+            "event_type",
+            "document_id",
+            "version",
+            name="uq_outbox_events_type_document_version",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_outbox_events_attempts_nonnegative"),
+        Index("ix_outbox_events_unpublished_created_at", "published_at", "created_at"),
+        Index("ix_outbox_events_document_version", "document_id", "version"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    job: Mapped[IngestionJob] = relationship(back_populates="outbox_event")
 
 
 class IndexManifest(TimestampMixin, Base):

@@ -116,9 +116,11 @@ Fault injection must remain isolated from normal application behavior.
 An uploaded document is not assumed to be immediately searchable.
 
 The Phase 2 storage-only upload slice stores the validated PDF and commits a
-pending version with `desired_version = 1` and no active version. It returns
-HTTP 201 with the document ID, version, and pending status; it does not create
-an ingestion job. The outbox event and HTTP 202 job contract begin in Phase 3.
+pending version with `desired_version = 1` and no active version. Phase 3 Step
+1 extends that transaction with one pending `ingestion_jobs` row and one
+`document_version_registered` outbox event, then returns HTTP 202 with the
+document ID, version, job ID, and pending status. Redis delivery and automatic
+processing are not implemented yet.
 
 The Phase 2 synchronous coordinator can process an explicitly trusted
 document/version context by retrieving the immutable MinIO object, verifying
@@ -137,11 +139,16 @@ PostgreSQL, MinIO, and Qdrant clients, uses the seeded development tenant, and
 delegates all processing to the existing coordinator. It is intentionally not
 a public ingestion API; Redis Streams and worker delivery remain Phase 3.
 
-Once asynchronous ingestion is implemented, uploads and updates return HTTP 202 with an ingestion job ID.
+Once asynchronous ingestion is implemented, the outbox dispatcher will
+deliver these durable events to Redis Streams. Until then, the job remains
+pending until the local synchronous CLI/coordinator is invoked.
 
 ### Transactional outbox
 
-Document metadata and the corresponding outbox event are committed together in PostgreSQL.
+Document metadata, the document version, its pending ingestion job, and the
+corresponding outbox event are committed together in PostgreSQL. The MinIO
+object is written before this transaction; if the transaction fails, existing
+compensation deletes the object and logs reconciliation if cleanup fails.
 
 This prevents a successful database update from silently losing its indexing request if queue publishing fails.
 
@@ -314,6 +321,11 @@ model, revision, dimension, distance, collection, and configuration hash.
 | DELETE | /api/v1/documents/{id} | Delete document |
 | GET | /api/v1/documents/{id} | Current state |
 | GET | /api/v1/documents/{id}/versions | Version history |
+| GET | /api/v1/jobs/{id} | Ingestion status |
+| POST | /api/v1/search | Retrieve evidence |
+| POST | /api/v1/chat | Generate grounded answer |
+| GET | /health/live | Process liveness |
+| GET | /health/ready | Dependency readiness |
 
 `GET /api/v1/documents/{id}` returns `desired_version`, nullable
 `active_version`, `deleted_at`, and an explicit `update_status` of `pending`,
@@ -322,13 +334,11 @@ supports bounded `limit` and `offset` parameters (limit 1–100). Both reads and
 updates use the trusted development tenant identity in the current local
 configuration; authentication-backed tenant identity remains a later
 security milestone.
-| GET | /api/v1/jobs/{id} | Ingestion status |
-| POST | /api/v1/search | Retrieve evidence |
-| POST | /api/v1/chat | Generate grounded answer |
-| GET | /health/live | Process liveness |
-| GET | /health/ready | Dependency readiness |
 
-Once asynchronous ingestion is available, successful upload and update acceptance returns HTTP 202 with an ingestion job ID.
+Upload and update acceptance now return HTTP 202 only after the database has
+durably committed the version, job, and outbox event. The job status endpoint
+is tenant-scoped. A pending job does not mean Redis delivery or processing has
+started; those behaviors begin with a later dispatcher/worker milestone.
 
 Deletion distinguishes immediate logical revocation from eventual physical cleanup.
 
@@ -337,8 +347,8 @@ The experiment runner is a separate CLI, not a public API.
 The current upload contract is `POST /api/v1/documents` with one
 `multipart/form-data` field named `file`. The field must have content type
 `application/pdf`, begin with the PDF signature, and fit the configured size
-limit. Success returns HTTP 201 with `{document_id, version, status}` where
-`status` is `pending`; invalid input returns HTTP 400 or 413, a duplicate
+limit. Success returns HTTP 202 with `{document_id, version, job_id, status}`
+where `status` is `pending`; invalid input returns HTTP 400 or 413, a duplicate
 tenant-scoped filename returns HTTP 409, and storage failure returns HTTP 502.
 The endpoint uses the seeded development identity until authentication is
 implemented. Other request schemas, pagination, concurrency preconditions, and

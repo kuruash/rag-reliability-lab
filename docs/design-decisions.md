@@ -264,6 +264,27 @@ volume migration or rollback must be tested before production use.
 license, or an object-storage service with a separate support and upgrade
 policy.
 
+## ADR-016 — Durable ingestion jobs and transactional outbox
+
+**Status:** Accepted
+
+**Decision:** Register one pending ingestion job and one
+`document_version_registered` outbox event in the same PostgreSQL transaction
+as every new document version.
+
+**Reasoning:** A committed version must always have durable processing intent.
+The job is tenant-scoped and uniquely associated with a document/version. The
+outbox event is unpublished until a future dispatcher delivers it to Redis.
+This makes database commit and scheduling intent atomic without pretending that
+delivery or processing has started.
+
+**Tradeoff:** The system can accumulate pending jobs until the Phase 3
+dispatcher exists. The local synchronous CLI remains the deliberate execution
+path during this transition.
+
+**Reconsider if:** A later delivery mechanism requires a different event
+partitioning or job identity model.
+
 ## Open design questions
 
 The following decisions are not yet finalized:
