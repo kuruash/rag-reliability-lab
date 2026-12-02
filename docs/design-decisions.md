@@ -307,6 +307,34 @@ idempotent.
 **Reconsider if:** Delivery volume or operational requirements justify a
 different transport or a separate durable scheduling service.
 
+## ADR-018 — Lease-fenced Redis consumer-group workers
+
+**Status:** Accepted
+
+**Decision:** Consume the ingestion stream through one configurable Redis
+consumer group. Workers claim the authoritative PostgreSQL job with a unique
+lease token and expiry before invoking the existing coordinator. Completion and
+failure updates require the same token, so a stale worker cannot overwrite a
+new owner's job state. `XACK` is issued only after a durable terminal outcome
+or after a completed job is observed on redelivery.
+
+**Reasoning:** Redis Streams provide at-least-once delivery, while PostgreSQL
+must remain authoritative for job ownership and lifecycle. `XREADGROUP` handles
+new messages and `XAUTOCLAIM` recovers idle pending messages after crashes.
+Starting the group at `0-0` preserves events already present before the first
+worker starts.
+
+**Tradeoff:** A crash after coordinator work or PostgreSQL completion but
+before `XACK` can cause duplicate delivery. Deterministic Qdrant point IDs and
+publication guards make reprocessing safe, but the system does not promise
+exactly-once execution. Retryable failures remain pending and are bounded by a
+configurable maximum attempt count; malformed messages are explicitly recorded
+as rejected where an outbox identity is available.
+
+**Reconsider if:** A production dead-letter stream, stronger fencing during
+long-running coordinator calls, or a different queueing system becomes
+necessary.
+
 ## Open design questions
 
 The following decisions are not yet finalized:

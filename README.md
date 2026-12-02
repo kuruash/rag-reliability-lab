@@ -373,7 +373,21 @@ Redis stream. It does not run ingestion and does not start consumers. Use
 Redis failures leave events retryable. A crash after Redis accepts an event but
 before PostgreSQL records `published_at` can produce a duplicate stream
 message; duplicate messages retain the same `event_id` for future idempotent
-consumers.
+consumers. Run the consumer-group worker with:
+
+```bash
+make worker-once
+make worker-poll  # stop with Ctrl-C
+```
+
+The worker claims jobs with a PostgreSQL lease token, invokes the existing
+synchronous ingestion coordinator, and acknowledges a stream message only
+after a durable completed or terminal-failure state exists. It reclaims stale
+Redis pending messages with `XAUTOCLAIM`. A crash after indexing but before
+acknowledgment can repeat coordinator execution; deterministic Qdrant point
+IDs and publication checks make that repetition safe, but exactly-once
+execution is not claimed. Temporary failures remain pending and are bounded
+by `RAG_LAB_WORKER_MAX_ATTEMPTS`.
 
 Grounded chat is available at `POST /api/v1/chat`:
 
@@ -427,8 +441,9 @@ Stop and remove the containers and network while retaining named volumes:
 docker compose down
 ```
 
-Redis stream delivery is implemented as a Phase 3 dispatcher, but Redis
-consumers, indexing workers, and automatic document processing remain deferred.
+Redis stream delivery and the consumer-group worker are implemented as Phase 3
+steps. Redis consumers do not run unless `make worker-poll` (or the CLI) is
+started explicitly; the Compose stack does not start application workers.
 
 GitHub Actions runs the same setup, lint, formatting, and test commands on
 pull requests and pushes to `main`. CI uses disposable development credentials

@@ -79,3 +79,77 @@ class RedisStreamPublisher:
         if not message_id:
             raise RedisStreamError("Redis returned no stream message ID")
         return str(message_id)
+
+
+class RedisStreamConsumer:
+    """Small Redis Streams consumer-group adapter used by ingestion workers."""
+
+    def __init__(self, client: Redis, config: Settings = settings):
+        self._client = client
+        self._stream = config.redis_stream
+        self._group = config.redis_consumer_group
+
+    def ensure_group(self) -> None:
+        try:
+            self._client.xgroup_create(self._stream, self._group, id="0-0", mkstream=True)
+        except Exception as exc:
+            if "BUSYGROUP" not in str(exc):
+                raise RedisStreamError("Redis consumer group setup failed") from exc
+
+    def read(self, consumer: str, *, count: int, block_ms: int) -> list[tuple[str, dict[str, str]]]:
+        try:
+            batches = self._client.xreadgroup(
+                self._group,
+                consumer,
+                {self._stream: ">"},
+                count=count,
+                block=block_ms,
+            )
+        except Exception as exc:
+            raise RedisStreamError("Redis consumer-group read failed") from exc
+        return batches[0][1] if batches else []
+
+    def reclaim(
+        self, consumer: str, *, min_idle_ms: int, count: int
+    ) -> list[tuple[str, dict[str, str]]]:
+        try:
+            result = self._client.xautoclaim(
+                self._stream,
+                self._group,
+                consumer,
+                min_idle_ms,
+                start_id="0-0",
+                count=count,
+            )
+        except Exception as exc:
+            raise RedisStreamError("Redis pending-message reclaim failed") from exc
+        return result[1] if result else []
+
+    def acknowledge(self, message_id: str) -> None:
+        try:
+            if self._client.xack(self._stream, self._group, message_id) != 1:
+                raise RedisStreamError("Redis did not acknowledge the stream message")
+        except RedisStreamError:
+            raise
+        except Exception as exc:
+            raise RedisStreamError("Redis stream acknowledgment failed") from exc
+
+
+def parse_stream_message(message_id: str, fields: dict[str, str]) -> StreamEvent:
+    try:
+        event = StreamEvent(
+            event_id=uuid.UUID(fields["event_id"]),
+            job_id=uuid.UUID(fields["job_id"]),
+            tenant_id=uuid.UUID(fields["tenant_id"]),
+            document_id=uuid.UUID(fields["document_id"]),
+            version=int(fields["version"]),
+            event_type=fields["event_type"],
+            payload_schema_version=int(fields["payload_schema_version"]),
+            payload=json.loads(fields["payload"]),
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise InvalidOutboxEventError(f"malformed stream message {message_id}") from exc
+    if not isinstance(event.payload, dict):
+        raise InvalidOutboxEventError("stream event payload must be an object")
+    validate_stream_event(event)
+    return event

@@ -473,6 +473,19 @@ Synchronous indexing is acceptable temporarily while building this vertical slic
 
 Introduce Redis Streams, workers, transactional outbox, retries, idempotent indexing, atomic version publication, and recovery.
 
+The current Phase 3 worker consumes `rag-lab-ingestion` through the configured
+Redis consumer group. It creates the group at stream ID `0-0`, reads new
+messages with `XREADGROUP`, and reclaims idle pending messages with
+`XAUTOCLAIM`. Each valid event is matched to its PostgreSQL job and claimed
+with a lease token. The worker invokes the existing coordinator and uses a
+conditional token check to persist completion or retryable/terminal failure.
+`XACK` follows that durable outcome, never the start of processing. A crash
+before acknowledgment may cause duplicate delivery; deterministic indexing and
+version publication make the duplicate safe, but processing is at-least-once,
+not exactly-once. Malformed events that can be associated with an outbox row
+are recorded with `rejected_at`; unassociated malformed messages are bounded
+poison messages acknowledged after validation failure.
+
 ### Phase 4 — Security and retrieval correctness
 
 Complete tenant authorization, read-time validation, deletion guarantees, API hardening, and citation verification.
