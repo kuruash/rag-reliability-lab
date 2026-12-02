@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     llm_max_output_tokens: int = 500
     llm_temperature: float = 0.0
     llm_context_max_characters: int = 12000
+    redis_url: str = "redis://localhost:6379/0"
+    redis_timeout_seconds: float = 5.0
+    redis_stream: str = "rag-lab-ingestion"
+    outbox_dispatch_batch_size: int = 50
+    outbox_dispatch_poll_interval_seconds: float = 2.0
+    outbox_claim_lease_seconds: float = 30.0
+    outbox_retry_backoff_seconds: float = 5.0
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
@@ -66,6 +73,18 @@ class Settings(BaseSettings):
             raise ValueError("llm_temperature must not be negative")
         if self.llm_context_max_characters <= 0:
             raise ValueError("llm_context_max_characters must be greater than zero")
+        if self.redis_timeout_seconds <= 0:
+            raise ValueError("redis_timeout_seconds must be greater than zero")
+        if not self.redis_stream.strip():
+            raise ValueError("redis_stream must not be empty")
+        if self.outbox_dispatch_batch_size <= 0:
+            raise ValueError("outbox_dispatch_batch_size must be greater than zero")
+        if self.outbox_dispatch_poll_interval_seconds <= 0:
+            raise ValueError("outbox_dispatch_poll_interval_seconds must be greater than zero")
+        if self.outbox_claim_lease_seconds <= 0:
+            raise ValueError("outbox_claim_lease_seconds must be greater than zero")
+        if self.outbox_retry_backoff_seconds < 0:
+            raise ValueError("outbox_retry_backoff_seconds must not be negative")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")

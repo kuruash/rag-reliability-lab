@@ -154,6 +154,7 @@ The local infrastructure contains these services:
 | PostgreSQL 17 | Authoritative document lifecycle state | `127.0.0.1:55433` |
 | Qdrant | Derived vector index | `127.0.0.1:6333` HTTP, `127.0.0.1:6334` gRPC |
 | MinIO-compatible object storage | Original document versions | `127.0.0.1:9000` API, `127.0.0.1:9001` console |
+| Redis 7 | Durable local stream transport | `127.0.0.1:6379` |
 
 The Compose file binds services to localhost only. PostgreSQL uses host port
 `55433` so it does not conflict with an existing PostgreSQL server on `5432`.
@@ -175,9 +176,9 @@ docker inspect --format '{{.Name}} {{.State.Health.Status}}' \
   $(docker compose ps -q minio)
 ```
 
-The named volumes `rag_lab_postgres_data`, `rag_lab_qdrant_data`, and
-`rag_lab_minio_data` preserve data across `docker compose stop`, `docker
-compose down`, and container restarts. Do not use `docker compose down -v`
+The named volumes `rag_lab_postgres_data`, `rag_lab_qdrant_data`,
+`rag_lab_minio_data`, and `rag_lab_redis_data` preserve data across `docker
+compose stop`, `docker compose down`, and container restarts. Do not use `docker compose down -v`
 unless you intentionally want to remove these local data volumes.
 
 The example environment configures `RAG_LAB_DATABASE_URL` for `rag_lab` and
@@ -359,6 +360,21 @@ curl -X POST http://127.0.0.1:8000/api/v1/chat \
   -d '{"question":"How many days can employees work remotely?","top_k":5}'
 ```
 
+Phase 3 Step 2 adds explicit outbox dispatch commands:
+
+```bash
+make dispatch-once
+make dispatch-poll  # stop with Ctrl-C
+```
+
+The dispatcher publishes durable PostgreSQL outbox events to the configured
+Redis stream. It does not run ingestion and does not start consumers. Use
+`GET /api/v1/jobs/<job-id>` to inspect the durable job state separately.
+Redis failures leave events retryable. A crash after Redis accepts an event but
+before PostgreSQL records `published_at` can produce a duplicate stream
+message; duplicate messages retain the same `event_id` for future idempotent
+consumers.
+
 Grounded chat is available at `POST /api/v1/chat`:
 
 ```bash
@@ -411,8 +427,8 @@ Stop and remove the containers and network while retaining named volumes:
 docker compose down
 ```
 
-Document ingestion, retrieval, asynchronous workers, Redis, and the frontend
-are intentionally not part of this Phase 1 step.
+Redis stream delivery is implemented as a Phase 3 dispatcher, but Redis
+consumers, indexing workers, and automatic document processing remain deferred.
 
 GitHub Actions runs the same setup, lint, formatting, and test commands on
 pull requests and pushes to `main`. CI uses disposable development credentials

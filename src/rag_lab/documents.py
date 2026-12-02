@@ -105,6 +105,7 @@ def _register_ingestion_job(
                 "tenant_id": str(tenant_id),
                 "document_id": str(document_id),
                 "version": version,
+                "payload_schema_version": 1,
             },
         )
     )

@@ -1,12 +1,16 @@
 import argparse
+import logging
 import sys
+import threading
 import uuid
 
 from rag_lab.config import settings
 from rag_lab.db import SessionLocal
+from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
+from rag_lab.redis_streams import RedisStreamPublisher, create_redis_client
 from rag_lab.storage_clients import create_storage_clients
 
 
@@ -33,6 +37,10 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = commands.add_parser("ingest", help="index and publish one document version")
     ingest.add_argument("--document-id", required=True, type=_document_id)
     ingest.add_argument("--version", required=True, type=_positive_version)
+    dispatch = commands.add_parser("dispatch", help="publish durable outbox events to Redis")
+    mode = dispatch.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--once", action="store_true", help="publish one bounded batch")
+    mode.add_argument("--poll", action="store_true", help="poll until interrupted")
     return parser
 
 
@@ -72,7 +80,36 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "ingest":
         return run_ingestion(args.document_id, args.version)
+    if args.command == "dispatch":
+        return run_dispatch(poll=args.poll)
     return 2
+
+
+def run_dispatch(*, poll: bool) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    redis_client = create_redis_client(settings)
+    try:
+        publisher = RedisStreamPublisher(redis_client, settings)
+        dispatcher = OutboxDispatcher(publisher=publisher, config=settings)
+        if not poll:
+            report = dispatcher.dispatch_once()
+            print(
+                f"dispatch complete: claimed={report.claimed} "
+                f"published={report.published} failed={report.failed}"
+            )
+            return 0 if report.failed == 0 else 1
+        stop_event = threading.Event()
+        try:
+            dispatcher.run_poll(stop_event)
+        except KeyboardInterrupt:
+            stop_event.set()
+            print("dispatch stopped")
+        return 0
+    except Exception as exc:
+        print(f"dispatch failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        redis_client.close()
 
 
 if __name__ == "__main__":

@@ -72,6 +72,23 @@ services:
     networks:
       - rag_lab
 
+  redis:
+    image: redis:7.4.2
+    restart: unless-stopped
+    command: redis-server --appendonly yes --appendfsync everysec
+    ports:
+      - "127.0.0.1:${RAG_LAB_REDIS_PORT:-6379}:6379"
+    volumes:
+      - rag_lab_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - rag_lab
+
 volumes:
   rag_lab_postgres_data:
     name: ${RAG_LAB_POSTGRES_VOLUME:-rag_lab_postgres_data}
@@ -79,6 +96,8 @@ volumes:
     name: ${RAG_LAB_QDRANT_VOLUME:-rag_lab_qdrant_data}
   rag_lab_minio_data:
     name: ${RAG_LAB_MINIO_VOLUME:-rag_lab_minio_data}
+  rag_lab_redis_data:
+    name: ${RAG_LAB_REDIS_VOLUME:-rag_lab_redis_data}
 
 networks:
   rag_lab:
