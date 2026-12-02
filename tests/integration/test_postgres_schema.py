@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from rag_lab.models import Document, DocumentVersion, Tenant, User, VersionStatus
+from rag_lab.models import Document, DocumentVersion, IndexManifest, Tenant, User, VersionStatus
 from rag_lab.publication import PublicationError, publish_version
 
 pytestmark = pytest.mark.integration
@@ -22,6 +22,19 @@ def make_document(session: Session, *, name: str = "policy") -> tuple[Document, 
     )
     session.add(document)
     session.flush()
+    session.add(
+        IndexManifest(
+            document_id=document.id,
+            version=1,
+            index_config_hash="a" * 64,
+            expected_chunk_count=1,
+            collection_name="test-collection",
+            embedding_model="test/model",
+            model_revision="test-revision",
+            embedding_dimension=3,
+            distance_metric="Cosine",
+        )
+    )
     return document, version
 
 
@@ -85,9 +98,16 @@ def test_publication_is_monotonic_and_rejects_deleted_documents(session: Session
     document, version = make_document(session)
     document_id = document.id
     version_number = version.version
+    tenant_id = document.tenant_id
     session.commit()
 
-    publish_version(session, document_id, version_number)
+    publish_version(
+        session,
+        document_id,
+        version_number,
+        tenant_id=tenant_id,
+        index_config_hash="a" * 64,
+    )
     session.refresh(document)
     assert document.active_version == 1
 
@@ -95,4 +115,10 @@ def test_publication_is_monotonic_and_rejects_deleted_documents(session: Session
     session.commit()
 
     with pytest.raises(PublicationError, match="deleted"):
-        publish_version(session, document_id, version_number)
+        publish_version(
+            session,
+            document_id,
+            version_number,
+            tenant_id=tenant_id,
+            index_config_hash="a" * 64,
+        )

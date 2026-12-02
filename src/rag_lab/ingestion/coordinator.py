@@ -246,6 +246,8 @@ def _ingest_document_version(
             session,
             document_id,
             version,
+            tenant_id=tenant_id,
+            index_config_hash=index_config.hash,
             job_id=job_id,
             job_claim_token=job_claim_token,
         )

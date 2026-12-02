@@ -397,6 +397,7 @@ def test_stale_worker_cannot_publish_after_claim_replacement(
         job.claim_token = uuid.uuid4()
         job.claim_expires_at = datetime.now(UTC) + timedelta(seconds=30)
         stale_token = uuid.uuid4()
+        tenant_id = job.tenant_id
         session.commit()
 
         with pytest.raises(PublicationError, match="no longer owns"):
@@ -404,6 +405,8 @@ def test_stale_worker_cannot_publish_after_claim_replacement(
                 session,
                 document_id,
                 1,
+                tenant_id=tenant_id,
+                index_config_hash="a" * 64,
                 job_id=job_id,
                 job_claim_token=stale_token,
             )

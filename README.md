@@ -393,6 +393,28 @@ time and are bounded by `RAG_LAB_WORKER_MAX_ATTEMPTS`. Permanent processing,
 source-integrity, and stale-publication failures become visible terminal
 `failed` jobs through `GET /api/v1/jobs/<job-id>`.
 
+Qdrant cleanup is deliberately explicit and bounded. PostgreSQL remains the
+source of truth: pending, processing, and retryable jobs are protected, while
+superseded, terminally failed, deleted, and abandoned-configuration points
+may be eligible after row-lock revalidation. Inspect candidates without
+mutating Qdrant:
+
+```bash
+python -m rag_lab.cli reconcile --dry-run
+```
+
+Delete only revalidated candidates from the configured collection:
+
+```bash
+python -m rag_lab.cli reconcile --execute
+```
+
+The reconciler deletes individual point IDs, never an entire collection. It
+holds document/version/job locks through the Qdrant delete to prevent a
+publication or new job claim from racing the decision. Qdrant failures are
+reported and remain retryable. Physical cleanup is separate from immediate
+retrieval invisibility, which continues to come from PostgreSQL validation.
+
 Grounded chat is available at `POST /api/v1/chat`:
 
 ```bash

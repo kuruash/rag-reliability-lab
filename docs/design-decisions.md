@@ -361,6 +361,36 @@ repeat. A worker crash can still cause duplicate processing.
 **Reconsider if:** Long-running jobs require lease renewal with stronger
 fencing or an operational dead-letter stream becomes necessary.
 
+## ADR-020 — PostgreSQL-authorized derived-index reconciliation
+
+**Status:** Accepted
+
+**Decision:** Reconcile Qdrant with a bounded scan of the configured shared
+collection and delete only individual point IDs whose tenant, document,
+version, and index configuration are authorized by PostgreSQL. Pending,
+processing, and retry-pending jobs are protected. Superseded versions,
+terminal failures, deleted documents without in-flight work, and abandoned
+configurations with an approved replacement manifest may be removed.
+
+The reconciler locks document, version, and job rows, revalidates eligibility,
+and performs the Qdrant delete before releasing those locks. It supports a
+non-mutating dry-run and an explicit execute mode; it is never scheduled by
+Compose or the worker.
+
+**Reasoning:** Qdrant cannot participate in PostgreSQL's publication
+transaction. Narrow deletion plus lifecycle row locks prevents a reconciler
+from deleting newly valid active evidence or data required by a claimed job.
+PostgreSQL read-time validation remains the immediate correctness boundary.
+
+**Tradeoff:** A Qdrant mutation can still succeed immediately before a process
+crash or database transaction failure. Deletion is idempotent and candidates
+remain discoverable on a later run, but cleanup does not provide distributed
+exactly-once semantics. Unknown or malformed point metadata is skipped rather
+than globally guessed.
+
+**Reconsider if:** Cleanup volume requires durable reconciliation tasks,
+partitioned scans, or a separate dead-letter mechanism.
+
 ## Open design questions
 
 The following decisions are not yet finalized:

@@ -87,7 +87,7 @@ def make_active_document(
         tenant_id=document_tenant_id,
         config=config,
     )
-    publish_version(session, document_id, 1)
+    publish_version(session, document_id, 1, tenant_id=tenant_id, index_config_hash=config.hash)
     return document_id
 
 
@@ -128,7 +128,7 @@ def add_active_replacement(
         tenant_id=tenant_id,
         config=config,
     )
-    publish_version(session, document_id, 2)
+    publish_version(session, document_id, 2, tenant_id=tenant_id, index_config_hash=config.hash)
 
 
 def test_search_validates_active_versions_and_tenants(session: Session, search_resources) -> None:
