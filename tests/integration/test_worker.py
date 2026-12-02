@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from rag_lab.models import (
     Tenant,
     VersionStatus,
 )
+from rag_lab.publication import PublicationError, publish_version
 from rag_lab.redis_streams import (
     RedisStreamConsumer,
     RedisStreamPublisher,
@@ -91,6 +93,7 @@ def worker_resources(database_engine):
         redis_block_timeout_ms=100,
         redis_reclaim_idle_seconds=0.1,
         worker_job_lease_seconds=1,
+        worker_lease_heartbeat_seconds=0.1,
         worker_max_attempts=2,
     )
     redis_client = create_redis_client(config)
@@ -282,7 +285,7 @@ def test_temporary_failure_leaves_message_pending(database_engine, worker_resour
             "version": "1",
             "event_type": event.event_type,
             "payload_schema_version": "1",
-            "payload": __import__("json").dumps(event.payload),
+            "payload": json.dumps(event.payload),
         }
         session.commit()
     redis_client.xadd(config.redis_stream, fields)
@@ -304,3 +307,106 @@ def test_temporary_failure_leaves_message_pending(database_engine, worker_resour
         job = session.get(IngestionJob, job_id)
         assert job is not None and job.status == JobStatus.RETRY_PENDING
     assert redis_client.xpending(config.redis_stream, config.redis_consumer_group)["pending"] == 1
+
+
+def test_long_running_job_is_kept_owned_by_heartbeat(database_engine, worker_resources) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, _ = make_event(session)
+        event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+        assert event is not None
+        fields = {
+            "event_id": str(event.id),
+            "job_id": str(event.job_id),
+            "tenant_id": str(event.tenant_id),
+            "document_id": str(event.document_id),
+            "version": "1",
+            "event_type": event.event_type,
+            "payload_schema_version": "1",
+            "payload": json.dumps(event.payload),
+        }
+        session.commit()
+    redis_client.xadd(config.redis_stream, fields)
+
+    def slow_coordinator(**_):
+        time.sleep(1.3)
+        return IngestionResult(
+            uuid.UUID(fields["document_id"]), 1, 1, "a" * 64, VersionStatus.ACTIVE
+        )
+
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=slow_coordinator,
+    )
+    assert worker.run_once().completed == 1
+    with Session(database_engine) as session:
+        job = session.get(IngestionJob, job_id)
+        assert job is not None and job.status == JobStatus.COMPLETED
+
+
+def test_heartbeat_rejects_a_claim_owned_by_another_worker(
+    database_engine, worker_resources
+) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, document_id = make_event(session)
+        event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+        assert event is not None
+        stream_event = StreamEvent(
+            event_id=event.id,
+            job_id=job_id,
+            tenant_id=event.tenant_id,
+            document_id=document_id,
+            version=1,
+            event_type=event.event_type,
+            payload_schema_version=1,
+            payload=event.payload,
+        )
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+    )
+    claim = worker._claim(stream_event)
+    assert claim is not None and claim is not False
+    with Session(database_engine) as session:
+        session.execute(
+            update(IngestionJob).where(IngestionJob.id == job_id).values(claim_token=uuid.uuid4())
+        )
+        session.commit()
+    assert not worker._renew(claim)
+
+
+def test_stale_worker_cannot_publish_after_claim_replacement(
+    database_engine, worker_resources
+) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        _, job_id, document_id = make_event(session)
+        version = session.get(DocumentVersion, (document_id, 1))
+        job = session.get(IngestionJob, job_id)
+        assert version is not None and job is not None
+        version.status = VersionStatus.INDEXED
+        job.status = JobStatus.PROCESSING
+        job.claim_token = uuid.uuid4()
+        job.claim_expires_at = datetime.now(UTC) + timedelta(seconds=30)
+        stale_token = uuid.uuid4()
+        session.commit()
+
+        with pytest.raises(PublicationError, match="no longer owns"):
+            publish_version(
+                session,
+                document_id,
+                1,
+                job_id=job_id,
+                job_claim_token=stale_token,
+            )
+        session.rollback()
+        document = session.get(Document, document_id)
+        assert document is not None and document.active_version is None

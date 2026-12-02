@@ -335,6 +335,32 @@ as rejected where an outbox identity is available.
 long-running coordinator calls, or a different queueing system becomes
 necessary.
 
+## ADR-019 — Heartbeat-fenced worker retries
+
+**Status:** Accepted
+
+**Decision:** A worker renews its PostgreSQL job lease from a separate heartbeat
+session while the ingestion coordinator is running. Publication, completion,
+and failure transitions require the same claim token and an unexpired lease.
+Transient failures are scheduled with bounded exponential backoff in
+`ingestion_jobs.next_attempt_at`; permanent processing, integrity, and stale
+publication failures become terminal failures immediately. Redis pending
+message reclamation does not override PostgreSQL retry eligibility.
+
+**Reasoning:** Parsing and local embedding can exceed a one-shot lease. A
+heartbeat prevents healthy work from being reclaimed, while PostgreSQL fencing
+prevents a stale worker from publishing or overwriting a newer job owner after
+lease loss. PostgreSQL remains the sole retry authority and Redis remains the
+delivery mechanism.
+
+**Tradeoff:** Qdrant upserts and MinIO reads are external side effects and
+cannot be rolled back with the job transaction. Deterministic Qdrant IDs,
+manifest verification, and publication fencing make those effects safe to
+repeat. A worker crash can still cause duplicate processing.
+
+**Reconsider if:** Long-running jobs require lease renewal with stronger
+fencing or an operational dead-letter stream becomes necessary.
+
 ## Open design questions
 
 The following decisions are not yet finalized:

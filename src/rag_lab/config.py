@@ -49,7 +49,11 @@ class Settings(BaseSettings):
     redis_block_timeout_ms: int = 1000
     redis_reclaim_idle_seconds: float = 30.0
     worker_job_lease_seconds: float = 60.0
+    worker_lease_heartbeat_seconds: float = 15.0
     worker_max_attempts: int = 3
+    worker_retry_base_seconds: float = 5.0
+    worker_retry_max_seconds: float = 300.0
+    worker_retry_jitter_seconds: float = 0.0
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
@@ -101,8 +105,18 @@ class Settings(BaseSettings):
             raise ValueError("redis_reclaim_idle_seconds must be greater than zero")
         if self.worker_job_lease_seconds <= 0:
             raise ValueError("worker_job_lease_seconds must be greater than zero")
+        if self.worker_lease_heartbeat_seconds <= 0:
+            raise ValueError("worker_lease_heartbeat_seconds must be greater than zero")
+        if self.worker_lease_heartbeat_seconds >= self.worker_job_lease_seconds:
+            raise ValueError("worker_lease_heartbeat_seconds must be shorter than the job lease")
         if self.worker_max_attempts <= 0:
             raise ValueError("worker_max_attempts must be greater than zero")
+        if self.worker_retry_base_seconds <= 0:
+            raise ValueError("worker_retry_base_seconds must be greater than zero")
+        if self.worker_retry_max_seconds < self.worker_retry_base_seconds:
+            raise ValueError("worker_retry_max_seconds must not be less than the retry base")
+        if self.worker_retry_jitter_seconds < 0:
+            raise ValueError("worker_retry_jitter_seconds must not be negative")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")

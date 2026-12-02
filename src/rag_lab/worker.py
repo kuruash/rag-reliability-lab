@@ -1,7 +1,10 @@
 """Redis Streams ingestion worker with PostgreSQL-fenced job ownership."""
 
 import logging
+import random
+import re
 import socket
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,12 +13,18 @@ from threading import Event
 
 from botocore.client import BaseClient
 from qdrant_client import QdrantClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from rag_lab.config import Settings, settings
 from rag_lab.db import SessionLocal
-from rag_lab.ingestion.coordinator import IngestionResult, ingest_document_version
+from rag_lab.ingestion.coordinator import (
+    DocumentProcessingError,
+    IngestionPublicationError,
+    IngestionResult,
+    SourceIntegrityError,
+    ingest_document_version,
+)
 from rag_lab.models import IngestionJob, JobStatus, OutboxEvent
 from rag_lab.redis_streams import (
     InvalidOutboxEventError,
@@ -32,6 +41,7 @@ logger = logging.getLogger(__name__)
 class JobClaim:
     token: uuid.UUID
     event: StreamEvent
+    attempt: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +55,40 @@ class WorkerReport:
 
 
 Coordinator = Callable[..., IngestionResult]
+
+
+def retry_delay_seconds(
+    attempt: int,
+    config: Settings,
+    *,
+    jitter: Callable[[float, float], float] = random.uniform,
+) -> float:
+    """Return bounded exponential backoff for a one-based attempt number."""
+    delay = min(
+        config.worker_retry_max_seconds,
+        config.worker_retry_base_seconds * (2 ** max(attempt - 1, 0)),
+    )
+    return delay + (
+        jitter(0.0, config.worker_retry_jitter_seconds)
+        if config.worker_retry_jitter_seconds
+        else 0.0
+    )
+
+
+def sanitize_failure(exc: Exception) -> str:
+    reason = f"{type(exc).__name__}: {exc}"
+    reason = re.sub(
+        r"(?i)(api[_ -]?key|password|secret|token)\s*[:=]\s*\S+",
+        r"\1=<redacted>",
+        reason,
+    )
+    return reason[:2000]
+
+
+def is_permanent_failure(exc: Exception) -> bool:
+    return isinstance(
+        exc, (DocumentProcessingError, SourceIntegrityError, IngestionPublicationError)
+    )
 
 
 class IngestionWorker:
@@ -77,9 +121,11 @@ class IngestionWorker:
                 event.last_error = error[:2000]
 
     def _claim(self, event: StreamEvent) -> JobClaim | None | bool:
-        now = datetime.now(UTC)
         invalid = False
         with self._session_factory() as session, session.begin():
+            now = session.scalar(select(func.now()))
+            if now is None:
+                raise RuntimeError("PostgreSQL did not return the current time")
             job = session.scalar(
                 select(IngestionJob).where(IngestionJob.id == event.job_id).with_for_update()
             )
@@ -108,6 +154,7 @@ class IngestionWorker:
                 job.last_error = "maximum worker attempts exceeded"
                 job.claim_token = None
                 job.claim_expires_at = None
+                job.failed_at = now
                 return False
             else:
                 token = uuid.uuid4()
@@ -120,10 +167,50 @@ class IngestionWorker:
                     seconds=self._config.worker_job_lease_seconds
                 )
                 job.last_error = None
-                return JobClaim(token=token, event=event)
+                job.failed_at = None
+                return JobClaim(token=token, event=event, attempt=job.attempts)
         if invalid:
             self._reject(event.event_id, "stream event does not match its durable ingestion job")
         return False
+
+    def _renew(self, claim: JobClaim) -> bool:
+        with self._session_factory() as session, session.begin():
+            now = session.scalar(select(func.now()))
+            if now is None:
+                raise RuntimeError("PostgreSQL did not return the current time")
+            result = session.execute(
+                update(IngestionJob)
+                .where(
+                    IngestionJob.id == claim.event.job_id,
+                    IngestionJob.status == JobStatus.PROCESSING,
+                    IngestionJob.claim_token == claim.token,
+                    IngestionJob.claim_expires_at > now,
+                )
+                .values(
+                    claim_expires_at=now + timedelta(seconds=self._config.worker_job_lease_seconds)
+                )
+            )
+            return result.rowcount == 1
+
+    def _heartbeat(self, claim: JobClaim, stop_event: Event, lease_lost: Event) -> None:
+        while not stop_event.wait(self._config.worker_lease_heartbeat_seconds):
+            try:
+                if not self._renew(claim):
+                    lease_lost.set()
+                    logger.error(
+                        "job lease ownership lost job_id=%s event_id=%s attempt=%s",
+                        claim.event.job_id,
+                        claim.event.event_id,
+                        claim.attempt,
+                    )
+                    return
+            except Exception:
+                logger.exception(
+                    "job lease heartbeat failed job_id=%s event_id=%s attempt=%s",
+                    claim.event.job_id,
+                    claim.event.event_id,
+                    claim.attempt,
+                )
 
     def _complete(self, claim: JobClaim) -> bool:
         with self._session_factory() as session, session.begin():
@@ -133,40 +220,48 @@ class IngestionWorker:
                     IngestionJob.id == claim.event.job_id,
                     IngestionJob.status == JobStatus.PROCESSING,
                     IngestionJob.claim_token == claim.token,
+                    IngestionJob.claim_expires_at > func.now(),
                 )
                 .values(
                     status=JobStatus.COMPLETED,
-                    completed_at=datetime.now(UTC),
+                    completed_at=func.now(),
                     claim_token=None,
                     claim_expires_at=None,
                     last_error=None,
+                    failed_at=None,
                 )
             )
             return result.rowcount == 1
 
-    def _fail(self, claim: JobClaim, error: str) -> tuple[bool, bool]:
-        now = datetime.now(UTC)
+    def _fail(self, claim: JobClaim, error: Exception) -> tuple[bool, bool]:
         terminal = False
         with self._session_factory() as session, session.begin():
+            now = session.scalar(select(func.now()))
+            if now is None:
+                raise RuntimeError("PostgreSQL did not return the current time")
             job = session.scalar(
                 select(IngestionJob).where(
                     IngestionJob.id == claim.event.job_id,
                     IngestionJob.claim_token == claim.token,
                     IngestionJob.status == JobStatus.PROCESSING,
+                    IngestionJob.claim_expires_at > now,
                 )
             )
             if job is None:
                 return False, False
-            terminal = job.attempts >= self._config.worker_max_attempts
+            terminal = (
+                is_permanent_failure(error) or job.attempts >= self._config.worker_max_attempts
+            )
             job.status = JobStatus.FAILED if terminal else JobStatus.RETRY_PENDING
-            job.last_error = error[:2000]
+            job.last_error = sanitize_failure(error)
             job.next_attempt_at = (
                 None
                 if terminal
-                else now + timedelta(seconds=self._config.outbox_retry_backoff_seconds)
+                else now + timedelta(seconds=retry_delay_seconds(job.attempts, self._config))
             )
             job.claim_token = None
             job.claim_expires_at = None
+            job.failed_at = now if terminal else None
             return True, terminal
 
     def process_message(self, message_id: str, fields: dict[str, str]) -> str:
@@ -190,6 +285,15 @@ class IngestionWorker:
             return "deferred"
         assert isinstance(claim, JobClaim)
         worker_session = self._session_factory()
+        heartbeat_stop = Event()
+        lease_lost = Event()
+        heartbeat = threading.Thread(
+            target=self._heartbeat,
+            args=(claim, heartbeat_stop, lease_lost),
+            name=f"ingestion-lease-{claim.event.job_id}",
+            daemon=True,
+        )
+        heartbeat.start()
         try:
             self._coordinator(
                 session=worker_session,
@@ -199,19 +303,43 @@ class IngestionWorker:
                 version=event.version,
                 tenant_id=event.tenant_id,
                 app_settings=self._config,
+                job_id=event.job_id,
                 job_claim_token=claim.token,
             )
         except Exception as exc:
-            owned, terminal = self._fail(claim, str(exc))
+            heartbeat_stop.set()
+            heartbeat.join()
+            owned, terminal = self._fail(claim, exc)
             if owned and terminal:
                 self._consumer.acknowledge(message_id)
-            logger.exception("ingestion failed job_id=%s event_id=%s", event.job_id, event.event_id)
+            logger.error(
+                "ingestion failed job_id=%s event_id=%s attempt=%s status=%s reason=%s",
+                event.job_id,
+                event.event_id,
+                claim.attempt,
+                "failed" if terminal else "retry_pending",
+                sanitize_failure(exc),
+            )
             return "failed" if owned else "deferred"
         finally:
+            heartbeat_stop.set()
+            heartbeat.join()
             worker_session.close()
-        if not self._complete(claim):
+        if lease_lost.is_set() or not self._complete(claim):
+            logger.warning(
+                "job completion deferred after ownership loss job_id=%s event_id=%s attempt=%s",
+                event.job_id,
+                event.event_id,
+                claim.attempt,
+            )
             return "deferred"
         self._consumer.acknowledge(message_id)
+        logger.info(
+            "ingestion completed job_id=%s event_id=%s attempt=%s status=completed",
+            event.job_id,
+            event.event_id,
+            claim.attempt,
+        )
         return "completed"
 
     def run_once(self) -> WorkerReport:
