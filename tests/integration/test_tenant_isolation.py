@@ -173,6 +173,7 @@ def test_two_tenant_workflow_is_isolated(tenant_isolation_resources):
     assert {item["document_id"] for item in own_chat.json()["citations"]} == {str(document_a)}
     assert client.get(f"/api/v1/documents/{document_b}").status_code == 404
     assert client.get(f"/api/v1/documents/{document_b}/versions").status_code == 404
+    assert client.delete(f"/api/v1/documents/{document_b}").status_code == 404
     assert client.get(f"/api/v1/jobs/{job_b}").status_code == 404
     assert (
         client.put(

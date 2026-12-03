@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from rag_lab.config import Settings
 from rag_lab.dispatcher import OutboxDispatcher
+from rag_lab.documents import delete_document
 from rag_lab.ingestion.coordinator import IngestionResult
 from rag_lab.models import (
     Document,
@@ -462,3 +464,106 @@ def test_stale_worker_cannot_publish_after_claim_replacement(
         session.rollback()
         document = session.get(Document, document_id)
         assert document is not None and document.active_version is None
+
+
+def test_deleted_document_event_is_canceled_and_acknowledged(
+    database_engine, worker_resources
+) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        event_id, job_id, document_id = make_event(session)
+        event = session.get(OutboxEvent, event_id)
+        document = session.get(Document, document_id)
+        assert event is not None and document is not None
+        document.deleted_at = datetime.now(UTC)
+        session.commit()
+        stream_event = StreamEvent(
+            event_id=event.id,
+            job_id=event.job_id,
+            tenant_id=event.tenant_id,
+            document_id=event.document_id,
+            version=event.version,
+            event_type=event.event_type,
+            payload_schema_version=1,
+            payload=event.payload,
+        )
+    RedisStreamPublisher(redis_client, config).publish(stream_event)
+
+    def must_not_run(**_):
+        raise AssertionError("deleted document reached the ingestion coordinator")
+
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=must_not_run,
+    )
+    report = worker.run_once()
+
+    assert report.acknowledged == 1
+    with Session(database_engine) as session:
+        job = session.get(IngestionJob, job_id)
+        assert job is not None and job.status == JobStatus.CANCELED
+
+
+def test_deletion_during_processing_fences_completion_and_later_acknowledges(
+    database_engine, worker_resources
+) -> None:
+    factory, config, redis_client = worker_resources
+    started = threading.Event()
+    release = threading.Event()
+    with Session(database_engine) as session:
+        event_id, job_id, document_id = make_event(session)
+        event = session.get(OutboxEvent, event_id)
+        assert event is not None
+        stream_event = StreamEvent(
+            event_id=event.id,
+            job_id=event.job_id,
+            tenant_id=event.tenant_id,
+            document_id=event.document_id,
+            version=event.version,
+            event_type=event.event_type,
+            payload_schema_version=1,
+            payload=event.payload,
+        )
+        tenant_id = event.tenant_id
+    RedisStreamPublisher(redis_client, config).publish(stream_event)
+
+    def blocked_coordinator(**_):
+        started.set()
+        assert release.wait(5)
+        return IngestionResult(document_id, 1, 1, "a" * 64, VersionStatus.ACTIVE)
+
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=blocked_coordinator,
+    )
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(worker.run_once)
+        assert started.wait(5)
+        with Session(database_engine) as session:
+            assert delete_document(document_id=document_id, tenant_id=tenant_id, session=session)
+        release.set()
+        report = future.result()
+
+    assert report.deferred == 1
+    with Session(database_engine) as session:
+        job = session.get(IngestionJob, job_id)
+        assert job is not None and job.status == JobStatus.CANCELED
+
+    config.redis_reclaim_idle_seconds = 0
+    recovery = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=blocked_coordinator,
+    ).run_once()
+    assert recovery.acknowledged == 1

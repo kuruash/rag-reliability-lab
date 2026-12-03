@@ -14,8 +14,8 @@ from rag_lab.embeddings import EmbeddingError
 from rag_lab.indexing import IndexConfiguration
 from rag_lab.ingestion.coordinator import (
     DocumentProcessingError,
+    IngestionCanceledError,
     IngestionError,
-    IngestionPublicationError,
     SourceIntegrityError,
     SourceStorageError,
     ingest_document_version,
@@ -312,7 +312,7 @@ def test_deleted_replacement_cannot_publish_over_previous_active_version(
             )
         )
 
-    with pytest.raises(IngestionPublicationError, match="deleted"):
+    with pytest.raises(IngestionCanceledError, match="deleted"):
         ingest_document_version(
             session=session,
             object_storage=object_storage,
@@ -327,4 +327,4 @@ def test_deleted_replacement_cannot_publish_over_previous_active_version(
     document = session.get(Document, document_id)
     replacement = session.get(DocumentVersion, (document_id, replacement_version))
     assert document is not None and document.active_version == version
-    assert replacement is not None and replacement.status == VersionStatus.INDEXED
+    assert replacement is not None and replacement.status == VersionStatus.PENDING
