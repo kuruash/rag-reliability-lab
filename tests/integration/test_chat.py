@@ -147,6 +147,21 @@ def test_chat_returns_grounded_answer_and_source_metadata(chat_resources) -> Non
     assert llm_provider.calls == 1
 
 
+def test_chat_excludes_deleted_document_after_tombstone(chat_resources) -> None:
+    client, database_engine, qdrant, config, llm_provider = chat_resources
+    document_id = create_active_document(database_engine, qdrant, config)
+
+    response = client.delete(f"/api/v1/documents/{document_id}")
+    assert response.status_code == 204
+
+    response = client.post("/api/v1/chat", json={"question": "How many remote days?", "top_k": 5})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "insufficient_evidence"
+    assert response.json()["citations"] == []
+    assert llm_provider.calls == 0
+
+
 def test_chat_returns_insufficient_evidence_without_calling_llm(chat_resources) -> None:
     client, _, qdrant, config, llm_provider = chat_resources
     qdrant.create_collection(
