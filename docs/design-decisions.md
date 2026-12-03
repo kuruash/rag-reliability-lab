@@ -391,6 +391,33 @@ than globally guessed.
 **Reconsider if:** Cleanup volume requires durable reconciliation tasks,
 partitioned scans, or a separate dead-letter mechanism.
 
+## ADR-021 — Real-service deterministic reliability suite
+
+**Status:** Accepted
+
+**Decision:** Add a focused Phase 3 reliability suite that uses real
+PostgreSQL, Redis Streams, MinIO, and Qdrant resources with unique test
+identities. Injected failures are implemented as test-only wrappers around
+real clients or as deterministic processing delegates; production code has no
+test-controlled failure switch. The suite verifies durable outbox recovery,
+at-least-once duplicate delivery, lease-fenced publication, partial-index
+recovery, and read-time retrieval validation.
+
+**Reasoning:** Reliability claims need to exercise the actual boundaries where
+state crosses services. Stable point IDs and PostgreSQL lifecycle checks make
+repeated delivery safe without claiming exactly-once processing. Explicit
+wrappers make the fault point observable and reproducible without introducing
+the Phase 5 experiment framework.
+
+**Tradeoff:** Exception and barrier injection proves the selected recovery
+protocol, but not every possible operating-system process crash. A dedicated
+test leaves a real Redis message pending after durable job completion and
+recovers it with `XAUTOCLAIM`; arbitrary kill-at-instruction tests remain
+future work.
+
+**Reconsider if:** The reliability suite grows into a parameterized experiment
+runner requiring persisted seeds, reports, metrics, or multi-process control.
+
 ## Open design questions
 
 The following decisions are not yet finalized:

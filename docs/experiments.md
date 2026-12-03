@@ -1,0 +1,75 @@
+# Reliability test scenarios
+
+This document describes the lightweight Phase 3 reliability suite. It is test
+documentation, not the Phase 5 experiment runner. The suite uses real
+PostgreSQL, Redis, MinIO, and Qdrant services and test-scoped stream names,
+consumer groups, buckets, collections, and database records.
+
+Run it with:
+
+```bash
+make reliability-test
+```
+
+The test-only helpers in `tests/reliability_support.py` inject failures by
+wrapping real clients or delegating to the production coordinator. They do not
+add environment-controlled failure switches to the application.
+
+## Failure-point inventory
+
+| Boundary | Injection or observation | Recovery assertion |
+|---|---|---|
+| API commit before delivery | Upload returns with a pending version, job, and outbox row | The outbox remains discoverable and dispatchable |
+| Before Redis `XADD` | Publisher wrapper raises before calling the real publisher | `published_at` remains null and a later dispatch succeeds |
+| After `XADD` before outbox acknowledgment | Wrapper publishes, then raises | Retry may duplicate the stream event, but stable event/job IDs remain usable |
+| Worker claim and processing | Real consumer group and PostgreSQL claim/lease | Only one job attempt owns the durable claim |
+| Partial Qdrant upsert | Real upsert followed by an injected exception | The version remains non-active and a retry safely reuses deterministic point IDs |
+| Completion before `XACK` | Consumer wrapper raises after the worker commits completion | The message remains pending and a later reclaim acknowledges it without reprocessing |
+| Out-of-order completion | Two real events are read, then processed in reverse order | The newer desired version remains active; the old job becomes terminally failed |
+| Retrieval after deletion | Delete state is committed while vectors remain | PostgreSQL read-time validation returns no evidence |
+| Obsolete-vector cleanup | Real reconciliation scan and narrow point deletion | Active/in-flight points are protected; obsolete points are idempotently removable |
+
+Existing focused tests also cover dispatcher claims and retries
+(`tests/integration/test_dispatcher.py`), worker claims and heartbeats
+(`tests/integration/test_worker.py`), isolated coordinator faults
+(`tests/integration/test_ingestion.py`), API transaction compensation
+(`tests/integration/test_documents_api.py`), and reconciliation locking and
+deletion failures (`tests/integration/test_reconciliation.py`).
+
+## Invariant coverage
+
+| Invariant | Reliability test coverage |
+|---|---|
+| INV-01 | `test_out_of_order_completion_cannot_publish_older_version`; reconciliation publication-lock test |
+| INV-02 | `test_full_async_lifecycle_and_stale_vector_visibility` |
+| INV-03 | `test_duplicate_event_delivery_has_one_logical_outcome`; outbox-delivery recovery test |
+| INV-04 | `test_partial_worker_indexing_recovers_without_activation`; coordinator partial-index test |
+| INV-05 | `test_reconciler_and_retrieval_share_deletion_boundary` |
+| INV-06 | Existing tenant-filter and authorization integration tests |
+| INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable` |
+
+These tests verify the reference implementation under the named faults. They
+do not establish exactly-once execution or eliminate external side effects
+that cannot participate in a PostgreSQL transaction.
+
+## Crash versus exception injection
+
+The suite uses deterministic exception/barrier injection for most boundaries.
+Those tests prove the durable state transition and recovery protocol, but they
+are not proof of arbitrary process-crash behavior. The completion-before-XACK
+test leaves a real Redis pending message and reclaims it with `XAUTOCLAIM`;
+process termination between arbitrary instructions remains unverified.
+
+Physical Qdrant points may remain after partial or superseded indexing. They
+cannot be returned through authorized retrieval once PostgreSQL state changes,
+and the bounded reconciler can remove safe candidates later.
+
+## Known limitations
+
+- Deletion consistency is read-time validation: a request that validates before
+  deletion commits may observe the old evidence.
+- Qdrant and MinIO side effects are not transactionally fenced with PostgreSQL;
+  deterministic IDs, manifests, leases, and read validation limit their impact.
+- The suite does not yet measure a production-scale cleanup deadline or run a
+  multi-process kill-at-checkpoint matrix.
+- Redis remains at-least-once delivery. It is not an exactly-once queue.
