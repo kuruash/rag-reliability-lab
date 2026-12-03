@@ -519,6 +519,16 @@ not exactly-once. Malformed events that can be associated with an outbox row
 are recorded with `rejected_at`; unassociated malformed messages are bounded
 poison messages acknowledged after validation failure.
 
+Phase 3 Step 6 adds a focused reliability suite in
+`tests/integration/test_reliability_async.py`. It drives the real API,
+transactional outbox, Redis dispatcher, consumer-group worker, coordinator,
+Qdrant, MinIO, publication, retrieval, and reconciliation components with
+isolated resources. Test-only wrappers inject failures before and after Redis
+publication, after partial Qdrant writes, and before acknowledgment. The
+suite records durable state and recovery outcomes rather than replacing any
+production component. It intentionally distinguishes deterministic exception
+injection from true process-kill testing.
+
 ### Phase 4 — Security and retrieval correctness
 
 Complete tenant authorization, read-time validation, deletion guarantees, API hardening, and citation verification.

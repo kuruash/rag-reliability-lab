@@ -471,6 +471,21 @@ Redis stream delivery and the consumer-group worker are implemented as Phase 3
 steps. Redis consumers do not run unless `make worker-poll` (or the CLI) is
 started explicitly; the Compose stack does not start application workers.
 
+Run the focused asynchronous reliability suite with real local services:
+
+```bash
+make reliability-test
+```
+
+It uses isolated PostgreSQL records, Redis streams/groups, MinIO buckets, and
+Qdrant collections. The suite exercises the complete upload → outbox → Redis
+→ worker → publication → retrieval path and injects deterministic failures at
+delivery, partial indexing, and acknowledgment boundaries. It verifies that
+failed delivery remains recoverable, duplicate events remain idempotent, and
+stale or partially indexed versions never become visible. Most faults are
+controlled exceptions, not process kills; see [Reliability test scenarios](docs/experiments.md)
+for the exact coverage and remaining crash limitations.
+
 GitHub Actions runs the same setup, lint, formatting, and test commands on
 pull requests and pushes to `main`. CI uses disposable development credentials
 and fresh service containers; it does not use local Docker volumes.

@@ -183,7 +183,8 @@ Implementation mechanism:
 - Redis Streams pending-message recovery.
 - Explicit retry and terminal-state handling.
 
-Primary tests: F-004 and F-006.
+Primary tests: F-004 and F-006, plus the Phase 3 asynchronous reliability
+tests documented in `docs/experiments.md`.
 
 ## Physical cleanup guarantee
 
@@ -220,12 +221,12 @@ The experiment runner must distinguish intentionally introduced faults from fail
 
 | Invariant | Implementation | Automated tests | Verified |
 |---|---|---|---|
-| INV-01 | Pending | Pending | No |
-| INV-02 | Pending | Pending | No |
-| INV-03 | Pending | Pending | No |
-| INV-04 | Pending | Pending | No |
-| INV-05 | Pending | Pending | No |
-| INV-06 | Pending | Pending | No |
-| INV-07 | Pending | Pending | No |
+| INV-01 | Implemented | Async out-of-order and reconciliation-lock tests | Yes |
+| INV-02 | Implemented | Async lifecycle with stale vectors | Yes |
+| INV-03 | Implemented | Duplicate event and repeated-indexing tests | Yes |
+| INV-04 | Implemented | Partial-worker and coordinator fault tests | Yes |
+| INV-05 | Implemented | Deletion-boundary retrieval test | Yes, within the documented read-time boundary |
+| INV-06 | Implemented | Search, chat, API, and worker tenant-isolation tests | Yes |
+| INV-07 | Implemented | Outbox and completion-before-XACK recovery tests | Yes |
 
 Update this table only when the implementation and corresponding tests provide supporting evidence.
