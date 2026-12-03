@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Event
+from typing import Literal
 
 from botocore.client import BaseClient
 from qdrant_client import QdrantClient
@@ -55,6 +56,7 @@ class WorkerReport:
 
 
 Coordinator = Callable[..., IngestionResult]
+ClaimResult = JobClaim | None | bool | Literal["rejected"]
 
 
 def retry_delay_seconds(
@@ -120,7 +122,7 @@ class IngestionWorker:
                 event.rejected_at = datetime.now(UTC)
                 event.last_error = error[:2000]
 
-    def _claim(self, event: StreamEvent) -> JobClaim | None | bool:
+    def _claim(self, event: StreamEvent) -> ClaimResult:
         invalid = False
         with self._session_factory() as session, session.begin():
             now = session.scalar(select(func.now()))
@@ -171,7 +173,7 @@ class IngestionWorker:
                 return JobClaim(token=token, event=event, attempt=job.attempts)
         if invalid:
             self._reject(event.event_id, "stream event does not match its durable ingestion job")
-        return False
+        return "rejected"
 
     def _renew(self, claim: JobClaim) -> bool:
         with self._session_factory() as session, session.begin():
@@ -278,6 +280,9 @@ class IngestionWorker:
             return "rejected"
 
         claim = self._claim(event)
+        if claim == "rejected":
+            self._consumer.acknowledge(message_id)
+            return "rejected"
         if claim is False:
             self._consumer.acknowledge(message_id)
             return "acknowledged"

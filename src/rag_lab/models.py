@@ -62,6 +62,11 @@ class User(TimestampMixin, Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        UniqueConstraint("external_issuer", "external_subject", name="uq_users_external_identity"),
+        CheckConstraint(
+            "(external_issuer IS NULL) = (external_subject IS NULL)",
+            name="ck_users_external_identity_pair",
+        ),
         CheckConstraint("role IN ('member', 'admin')", name="ck_users_role"),
         Index("ix_users_tenant_id", "tenant_id"),
     )
@@ -70,6 +75,8 @@ class User(TimestampMixin, Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="member")
+    external_issuer: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    external_subject: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     tenant: Mapped[Tenant] = relationship(back_populates="users")
 

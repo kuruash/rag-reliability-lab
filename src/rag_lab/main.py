@@ -7,11 +7,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from rag_lab.auth import Principal, get_current_principal
 from rag_lab.chat import ChatResult, answer_question
 from rag_lab.config import settings
 from rag_lab.db import get_session
 from rag_lab.documents import (
-    DEV_TENANT_ID,
     DeletedDocumentError,
     DocumentNameConflictError,
     DocumentNotFoundError,
@@ -148,6 +148,7 @@ class JobResponse(BaseModel):
 async def upload_document(
     file: UploadFile = File(...),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> DocumentUploadResponse:
     content = await file.read(settings.max_upload_size_bytes + 1)
     object_storage = None
@@ -157,6 +158,7 @@ async def upload_document(
             content=content,
             filename=file.filename,
             content_type=file.content_type,
+            tenant_id=principal.tenant_id,
             session=session,
             object_storage=object_storage,
         )
@@ -193,6 +195,7 @@ async def update_document(
     document_id: UUID,
     file: UploadFile = File(...),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> DocumentVersionResponse:
     content = await file.read(settings.max_upload_size_bytes + 1)
     object_storage = None
@@ -202,7 +205,7 @@ async def update_document(
             content=content,
             content_type=file.content_type,
             document_id=document_id,
-            tenant_id=DEV_TENANT_ID,
+            tenant_id=principal.tenant_id,
             session=session,
             object_storage=object_storage,
         )
@@ -245,11 +248,12 @@ async def update_document(
 def get_job(
     job_id: UUID,
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> JobResponse:
     job = session.execute(
         select(IngestionJob).where(
             IngestionJob.id == job_id,
-            IngestionJob.tenant_id == DEV_TENANT_ID,
+            IngestionJob.tenant_id == principal.tenant_id,
         )
     ).scalar_one_or_none()
     if job is None:
@@ -274,9 +278,12 @@ def get_job(
 def get_document(
     document_id: UUID,
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> DocumentResponse:
     document = session.execute(
-        select(Document).where(Document.id == document_id, Document.tenant_id == DEV_TENANT_ID)
+        select(Document).where(
+            Document.id == document_id, Document.tenant_id == principal.tenant_id
+        )
     ).scalar_one_or_none()
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
@@ -306,13 +313,16 @@ def list_document_versions(
     limit: int = 50,
     offset: int = 0,
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> DocumentVersionHistoryResponse:
     if limit < 1 or limit > 100:
         raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
     if offset < 0:
         raise HTTPException(status_code=422, detail="offset must not be negative")
     document_exists = session.scalar(
-        select(Document.id).where(Document.id == document_id, Document.tenant_id == DEV_TENANT_ID)
+        select(Document.id).where(
+            Document.id == document_id, Document.tenant_id == principal.tenant_id
+        )
     )
     if document_exists is None:
         raise HTTPException(status_code=404, detail="document not found")
@@ -352,6 +362,7 @@ def list_document_versions(
 def search_documents(
     request: SearchRequest,
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> SearchResponse:
     qdrant_client = None
     try:
@@ -361,7 +372,7 @@ def search_documents(
             session=session,
             qdrant_client=qdrant_client,
             query=request.query,
-            tenant_id=DEV_TENANT_ID,
+            tenant_id=principal.tenant_id,
             provider=provider,
             config=IndexConfiguration.from_settings(),
             top_k=request.top_k,
@@ -401,6 +412,7 @@ def search_documents(
 def chat_documents(
     request: ChatRequest,
     session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> ChatResponse:
     qdrant_client = None
     try:
@@ -409,7 +421,7 @@ def chat_documents(
             session=session,
             qdrant_client=qdrant_client,
             question=request.question,
-            tenant_id=DEV_TENANT_ID,
+            tenant_id=principal.tenant_id,
             provider=create_llm_provider(),
             embedding_provider=create_embedding_provider(),
             index_config=IndexConfiguration.from_settings(),

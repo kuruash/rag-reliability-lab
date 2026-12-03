@@ -196,6 +196,47 @@ def test_completed_duplicate_is_acknowledged_without_reprocessing(
     assert message_id
 
 
+def test_forged_redis_tenant_cannot_authorize_a_job(database_engine, worker_resources) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        event_id, job_id, document_id = make_event(session)
+        event = session.get(OutboxEvent, event_id)
+        job = session.get(IngestionJob, job_id)
+        assert event is not None and job is not None
+        forged_tenant = uuid.uuid4()
+        payload = dict(event.payload)
+        payload["tenant_id"] = str(forged_tenant)
+        fields = {
+            "event_id": str(event.id),
+            "job_id": str(event.job_id),
+            "tenant_id": str(forged_tenant),
+            "document_id": str(document_id),
+            "version": "1",
+            "event_type": event.event_type,
+            "payload_schema_version": "1",
+            "payload": json.dumps(payload),
+        }
+    redis_client.xadd(config.redis_stream, fields)
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=lambda **_: pytest.fail("forged tenant events must not be processed"),
+    )
+
+    report = worker.run_once()
+
+    assert report.rejected == 1
+    assert redis_client.xpending(config.redis_stream, config.redis_consumer_group)["pending"] == 0
+    with Session(database_engine) as session:
+        job = session.get(IngestionJob, job_id)
+        rejected = session.get(OutboxEvent, event_id)
+        assert job is not None and job.status == JobStatus.PENDING
+        assert rejected is not None and rejected.rejected_at is not None
+
+
 def test_expired_job_lease_is_recovered(database_engine, worker_resources) -> None:
     factory, config, redis_client = worker_resources
     with Session(database_engine) as session:

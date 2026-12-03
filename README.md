@@ -197,6 +197,51 @@ Qdrant uses `RAG_LAB_QDRANT_URL` and an optional API key. MinIO uses
 `RAG_LAB_MINIO_ENDPOINT`, `RAG_LAB_MINIO_ROOT_USER`, and
 `RAG_LAB_MINIO_ROOT_PASSWORD` for this local development environment.
 
+### Authentication and tenant authorization
+
+Protected API routes use a verified bearer JWT in production mode. Configure:
+
+```dotenv
+RAG_LAB_ENVIRONMENT=production
+RAG_LAB_AUTH_MODE=jwt
+RAG_LAB_AUTH_ISSUER=https://identity.example.com/
+RAG_LAB_AUTH_AUDIENCE=rag-lab-api
+RAG_LAB_AUTH_JWKS_URL=https://identity.example.com/.well-known/jwks.json
+RAG_LAB_AUTH_ALLOWED_ALGORITHMS=RS256
+```
+
+The application validates the signature, issuer, audience, required subject,
+expiration, and timing claims using bounded JWKS caching. It then maps the
+verified `(issuer, subject)` to a PostgreSQL user and uses that user's tenant;
+the client cannot select a tenant with a header or request field. Provision
+external identity mappings in the `users` table before accepting production
+traffic. Missing/invalid credentials return `401`; a verified identity without
+a local tenant membership returns `403`; a resource in another tenant is
+reported as not found.
+
+For local development and the existing isolated integration tests, use the
+explicit non-production configuration in `.env.example`:
+
+```dotenv
+RAG_LAB_ENVIRONMENT=development
+RAG_LAB_AUTH_MODE=development
+```
+
+This mode uses only the fixed seeded development identity and does not inspect
+ordinary HTTP headers. `RAG_LAB_ENVIRONMENT=production` rejects development
+authentication at configuration validation time. Workers do not receive user
+tokens; they validate tenant and job identity against PostgreSQL after reading
+Redis messages.
+
+An authenticated request example is:
+
+```bash
+curl http://127.0.0.1:8000/api/v1/search \
+  -H "Authorization: Bearer $RAG_LAB_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"remote work","top_k":5}'
+```
+
 Run the complete test suite, including PostgreSQL, Qdrant, and MinIO integration
 tests:
 

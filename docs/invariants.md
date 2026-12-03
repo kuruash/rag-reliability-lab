@@ -149,6 +149,7 @@ Expected behavior:
 Implementation mechanism:
 
 - Trusted tenant identity derived from authentication.
+- Verified JWT issuer/subject mappings to PostgreSQL users and tenants.
 - Tenant relationships enforced in PostgreSQL.
 - Tenant filters in Qdrant.
 - Authorization validation before evidence exposure.
@@ -159,6 +160,10 @@ Primary tests:
 - Cross-tenant document lookup.
 - Cross-tenant chat.
 - Tampered or forged tenant identifiers.
+
+Phase 4 authentication tests additionally cover missing, malformed, expired,
+wrong-issuer, wrong-audience, bad-signature, and unsupported-algorithm tokens,
+as well as server-side subject membership and cross-tenant API responses.
 
 ## INV-07 — Observable and recoverable failures
 

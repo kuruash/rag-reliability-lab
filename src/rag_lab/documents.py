@@ -169,6 +169,7 @@ def store_document_upload(
     content_type: str | None,
     session: Session,
     object_storage: BaseClient,
+    tenant_id: uuid.UUID | None = None,
     config: Settings = settings,
 ) -> StoredDocument:
     document_name = document_name_from_filename(filename)
@@ -195,7 +196,12 @@ def store_document_upload(
 
     try:
         with session.begin():
-            tenant = _ensure_development_identity(session)
+            if tenant_id is None or tenant_id == DEV_TENANT_ID:
+                tenant = _ensure_development_identity(session)
+            else:
+                tenant = session.get(Tenant, tenant_id)
+                if tenant is None:
+                    raise UploadPersistenceError("the authenticated tenant does not exist")
             document = Document(
                 id=document_id,
                 tenant_id=tenant.id,

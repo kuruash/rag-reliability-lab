@@ -53,6 +53,30 @@ Responsible for:
 
 Business logic should remain separate from HTTP route handlers.
 
+### Authentication and tenant authorization
+
+Protected API routes resolve a typed `Principal` through one shared FastAPI
+dependency. In JWT mode, the dependency validates a bearer access token using
+the configured JWKS URL, issuer, audience, expiration, timing skew, and
+asymmetric algorithm allowlist. Signing keys are cached for a bounded period
+and refreshed once when an unknown key ID indicates rotation. Raw tokens and
+credentials are never logged.
+
+The verified `(issuer, subject)` pair is mapped to a `users` row in PostgreSQL;
+the related tenant is the only tenant context used by document, job, search,
+and chat operations. A client-supplied tenant ID is not an authorization input.
+Cross-tenant resources return not-found responses where appropriate to avoid
+resource-existence disclosure. Missing or invalid credentials return 401;
+verified identities without a local membership return 403.
+
+Local development uses the explicitly configured `RAG_LAB_AUTH_MODE=development`
+with `RAG_LAB_ENVIRONMENT=development`. This returns only the fixed seeded
+development principal and is not selected from an HTTP header. Production
+configuration rejects development mode and requires JWT settings. Workers do
+not receive end-user tokens: they authorize jobs by locking the PostgreSQL
+job and checking its authoritative tenant, document, version, claim token, and
+lease. Redis tenant fields are consistency checks, not a source of trust.
+
 ### PostgreSQL
 
 Stores authoritative metadata, including:

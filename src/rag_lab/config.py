@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -6,6 +8,15 @@ class Settings(BaseSettings):
     """Application configuration loaded from environment variables or .env."""
 
     app_name: str = "RAG Reliability Lab"
+    environment: Literal["development", "test", "production"] = "development"
+    auth_mode: Literal["development", "jwt"] = "development"
+    auth_issuer: str | None = None
+    auth_audience: str | None = None
+    auth_jwks_url: str | None = None
+    auth_jwks_cache_seconds: float = 300.0
+    auth_timeout_seconds: float = 5.0
+    auth_clock_skew_seconds: float = 30.0
+    auth_allowed_algorithms: str = "RS256"
     database_url: str = "postgresql+psycopg://rag_lab:rag_lab_dev@localhost:55433/rag_lab"
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
@@ -58,6 +69,31 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_chunking_configuration(self) -> "Settings":
+        if self.environment == "production" and self.auth_mode != "jwt":
+            raise ValueError("production requires auth_mode=jwt")
+        if self.auth_mode == "jwt" and not all(
+            value and value.strip()
+            for value in (self.auth_issuer, self.auth_audience, self.auth_jwks_url)
+        ):
+            raise ValueError("JWT authentication requires issuer, audience, and JWKS URL")
+        if self.environment == "production" and not (self.auth_jwks_url or "").startswith(
+            "https://"
+        ):
+            raise ValueError("production JWKS URL must use HTTPS")
+        algorithms = [value.strip() for value in self.auth_allowed_algorithms.split(",")]
+        if not algorithms or any(
+            algorithm not in {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+            for algorithm in algorithms
+        ):
+            raise ValueError(
+                "auth_allowed_algorithms must contain only supported asymmetric algorithms"
+            )
+        if self.auth_jwks_cache_seconds <= 0:
+            raise ValueError("auth_jwks_cache_seconds must be greater than zero")
+        if self.auth_timeout_seconds <= 0:
+            raise ValueError("auth_timeout_seconds must be greater than zero")
+        if self.auth_clock_skew_seconds < 0:
+            raise ValueError("auth_clock_skew_seconds must not be negative")
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than zero")
         if self.chunk_overlap < 0 or self.chunk_overlap >= self.chunk_size:

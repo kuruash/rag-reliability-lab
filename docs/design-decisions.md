@@ -418,6 +418,35 @@ future work.
 **Reconsider if:** The reliability suite grows into a parameterized experiment
 runner requiring persisted seeds, reports, metrics, or multi-process control.
 
+## ADR-022 — Verified JWT principals with server-side tenant membership
+
+**Status:** Accepted
+
+**Decision:** Protected HTTP routes use bearer JWT validation against a
+configured issuer, audience, JWKS endpoint, required timing claims, and an
+allowlist of asymmetric signing algorithms. The verified issuer and subject
+are resolved to a PostgreSQL `users` row through the additive external identity
+mapping. The user's related tenant becomes the request tenant context.
+
+Local development has an explicit development authentication mode that returns
+only the fixed seeded identity. Production settings reject that mode. No
+custom password store, login UI, or client-controlled tenant header is added.
+
+**Reasoning:** An identity provider remains responsible for credentials,
+signing, and key rotation while the application retains authoritative tenant
+membership and resource authorization. This is the smallest design that
+replaces the hardcoded production tenant without changing worker trust or
+retrieval validation.
+
+**Tradeoff:** Provider integration requires provisioning each external
+issuer/subject mapping in `users`. JWKS retrieval is bounded and cached but is
+still an availability dependency during key rotation or cache expiry. Local
+development mode is intentionally unsuitable for production.
+
+**Reconsider if:** Users require multi-tenant memberships, delegated roles,
+or provider-specific group/claim authorization that cannot be represented by
+the current single-tenant user relationship.
+
 ## Open design questions
 
 The following decisions are not yet finalized:
