@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     search_overfetch_factor: int = 3
     search_max_top_k: int = 50
     search_max_candidates: int = 200
+    search_consistency_retries: int = 1
     minio_endpoint: str = "http://localhost:9000"
     minio_root_user: str = "rag_lab_minio"
     minio_root_password: str = "rag_lab_minio_dev"
@@ -105,6 +106,8 @@ class Settings(BaseSettings):
             raise ValueError("search_max_top_k must be greater than zero")
         if self.search_max_candidates < self.search_max_top_k:
             raise ValueError("search_max_candidates must be at least search_max_top_k")
+        if self.search_consistency_retries < 0:
+            raise ValueError("search_consistency_retries must not be negative")
         if self.embedding_batch_size <= 0:
             raise ValueError("embedding_batch_size must be greater than zero")
         if self.embedding_dimension <= 0:

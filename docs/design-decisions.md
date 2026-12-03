@@ -153,11 +153,29 @@ We will measure these costs rather than assume they are negligible.
 - Repeatable failure reproduction.
 - Precise ordering of concurrent operations.
 - Easier debugging and comparison.
+
 - Clearer public evidence.
 
 **Tradeoff:** Deterministic schedules do not cover every possible real-world execution.
 
 Randomized stress testing can be introduced later.
+
+## ADR-025 — Final evidence validation checkpoint
+
+**Status:** Accepted
+
+**Decision:** Search revalidates selected evidence in a fresh batched
+PostgreSQL transaction before returning results. Chat revalidates the entire
+context after generation and before returning an answer. Chat abstains if any
+context item becomes invalid.
+
+**Reasoning:** PostgreSQL is authoritative for tenant ownership, deletion,
+active-version state, and approved index manifests. Rechecking only cited chat
+items is insufficient because uncited context can influence generation.
+
+**Tradeoff:** The extra query adds latency and cannot close the race after the
+checkpoint but before response delivery. We do not hold database locks across
+Qdrant or LLM calls and do not claim strict linearizability.
 
 ## ADR-010 — Docker Compose first
 

@@ -31,6 +31,8 @@ add environment-controlled failure switches to the application.
 | Logical deletion | API tombstone while jobs/events and derived data exist | New reads reject the document; jobs cancel and cleanup remains durable |
 | Deletion during processing | Barrier around a real worker invocation | Completion is fenced; a delayed event is later acknowledged as canceled |
 | MinIO cleanup failure | Failing storage adapter after committed tombstone | Cleanup task records retryable failure and succeeds on a later bounded run |
+| Search final validation | Barrier deletes or publishes after initial validation | Stale evidence is removed or a bounded retry selects one current version |
+| Chat final validation | Fake LLM commits deletion/publication before returning | The answer is abstained and no stale citations are returned |
 
 Existing focused tests also cover dispatcher claims and retries
 (`tests/integration/test_dispatcher.py`), worker claims and heartbeats
@@ -47,7 +49,7 @@ deletion failures (`tests/integration/test_reconciliation.py`).
 | INV-02 | `test_full_async_lifecycle_and_stale_vector_visibility` |
 | INV-03 | `test_duplicate_event_delivery_has_one_logical_outcome`; outbox-delivery recovery test |
 | INV-04 | `test_partial_worker_indexing_recovers_without_activation`; coordinator partial-index test |
-| INV-05 | `test_reconciler_and_retrieval_share_deletion_boundary` |
+| INV-05 | `test_reconciler_and_retrieval_share_deletion_boundary`; search/chat final-checkpoint race tests |
 | INV-06 | Existing tenant-filter and authorization integration tests |
 | INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable` |
 
@@ -78,6 +80,11 @@ and the bounded reconciler can remove safe candidates later.
 - Redis remains at-least-once delivery. It is not an exactly-once queue.
 - Logical deletion does not forcibly stop an already-running Python call or an
   already-started LLM request. The tested boundary is PostgreSQL commit plus
-  safe worker checkpoints.
+  safe worker checkpoints. Chat now discards the generated answer if the whole
+  supplied context fails its post-generation checkpoint, but an external LLM
+  may already have received the deleted text.
+- The final retrieval checkpoint does not provide strict response-time
+  linearizability; a commit can still occur after validation and before the
+  client receives response bytes.
 - Application cleanup cannot guarantee removal from backups, replicas, or
   object-store version history.

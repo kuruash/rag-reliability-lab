@@ -47,6 +47,7 @@ def test_chat_passes_only_retrieved_evidence_to_provider(monkeypatch) -> None:
         "rag_lab.chat.search_evidence",
         lambda **kwargs: SearchResult(evidence=(item,), reason=None),
     )
+    monkeypatch.setattr("rag_lab.chat.revalidate_evidence", lambda *args, **kwargs: (item,))
 
     result = answer_question(
         session=object(),

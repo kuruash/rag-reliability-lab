@@ -137,10 +137,16 @@ Implementation mechanism:
 Primary test: F-005.
 
 Consistency boundary: deletion takes effect when its PostgreSQL transaction
-commits. New retrieval validation after that point excludes the document. A
-request or chat generation that already validated evidence before the commit
-may finish with that evidence; Python workers are not forcibly terminated.
-Stronger cancellation of already-running LLM calls is deferred.
+commits. Search performs a final batched PostgreSQL validation checkpoint
+before constructing its response. Chat performs the same check over the whole
+LLM context after generation and abstains if any item was invalidated. A
+request can still race with a commit after its final checkpoint and before
+response bytes reach a client; strict linearizability and cancellation of an
+already-running external LLM call are not claimed.
+
+The final checkpoint is deliberately context-wide rather than citation-only:
+uncited evidence may still have influenced the answer, so returning the answer
+after validating only cited chunks would not be fail-closed.
 
 ## INV-06 — Tenant isolation
 
