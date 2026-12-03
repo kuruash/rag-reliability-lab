@@ -21,12 +21,20 @@ from rag_lab.config import Settings, settings
 from rag_lab.db import SessionLocal
 from rag_lab.ingestion.coordinator import (
     DocumentProcessingError,
+    IngestionCanceledError,
     IngestionPublicationError,
     IngestionResult,
     SourceIntegrityError,
     ingest_document_version,
 )
-from rag_lab.models import IngestionJob, JobStatus, OutboxEvent
+from rag_lab.models import (
+    Document,
+    DocumentVersion,
+    IngestionJob,
+    JobStatus,
+    OutboxEvent,
+    VersionStatus,
+)
 from rag_lab.redis_streams import (
     InvalidOutboxEventError,
     RedisStreamConsumer,
@@ -89,7 +97,13 @@ def sanitize_failure(exc: Exception) -> str:
 
 def is_permanent_failure(exc: Exception) -> bool:
     return isinstance(
-        exc, (DocumentProcessingError, SourceIntegrityError, IngestionPublicationError)
+        exc,
+        (
+            DocumentProcessingError,
+            SourceIntegrityError,
+            IngestionPublicationError,
+            IngestionCanceledError,
+        ),
     )
 
 
@@ -128,6 +142,11 @@ class IngestionWorker:
             now = session.scalar(select(func.now()))
             if now is None:
                 raise RuntimeError("PostgreSQL did not return the current time")
+            document = session.scalar(
+                select(Document)
+                .where(Document.id == event.document_id, Document.tenant_id == event.tenant_id)
+                .with_for_update()
+            )
             job = session.scalar(
                 select(IngestionJob).where(IngestionJob.id == event.job_id).with_for_update()
             )
@@ -135,7 +154,8 @@ class IngestionWorker:
                 select(OutboxEvent).where(OutboxEvent.id == event.event_id).with_for_update()
             )
             if (
-                job is None
+                document is None
+                or job is None
                 or outbox_event is None
                 or job.tenant_id != event.tenant_id
                 or job.document_id != event.document_id
@@ -150,7 +170,21 @@ class IngestionWorker:
                 invalid = True
             if invalid:
                 pass
-            elif job.status in {JobStatus.COMPLETED, JobStatus.FAILED}:
+            elif document.deleted_at is not None:
+                if job.status in {JobStatus.PENDING, JobStatus.PROCESSING, JobStatus.RETRY_PENDING}:
+                    was_processing = job.status == JobStatus.PROCESSING
+                    job.status = JobStatus.CANCELED
+                    job.canceled_at = now
+                    job.last_error = "document was deleted"
+                    job.next_attempt_at = None
+                    if not was_processing:
+                        job.claim_token = None
+                        job.claim_expires_at = None
+                    version = session.get(DocumentVersion, (event.document_id, event.version))
+                    if version is not None and version.status != VersionStatus.ACTIVE:
+                        version.status = VersionStatus.FAILED
+                return False
+            elif job.status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}:
                 return False
             elif (
                 job.status == JobStatus.PROCESSING
@@ -189,6 +223,16 @@ class IngestionWorker:
             now = session.scalar(select(func.now()))
             if now is None:
                 raise RuntimeError("PostgreSQL did not return the current time")
+            document = session.scalar(
+                select(Document)
+                .where(
+                    Document.id == claim.event.document_id,
+                    Document.tenant_id == claim.event.tenant_id,
+                )
+                .with_for_update()
+            )
+            if document is None or document.deleted_at is not None:
+                return False
             result = session.execute(
                 update(IngestionJob)
                 .where(

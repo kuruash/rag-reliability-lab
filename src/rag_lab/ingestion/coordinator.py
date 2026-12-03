@@ -45,6 +45,10 @@ class IngestionPublicationError(IngestionError):
     """Raised when an indexed version cannot be safely published."""
 
 
+class IngestionCanceledError(IngestionError):
+    """Raised when deletion has revoked this ingestion attempt."""
+
+
 @dataclass(frozen=True, slots=True)
 class IngestionResult:
     document_id: uuid.UUID
@@ -142,6 +146,40 @@ def _verify_manifest(
         return manifest.index_config_hash, document_version.status
 
 
+def _ensure_ingestion_allowed(
+    session: Session,
+    *,
+    document_id: uuid.UUID,
+    version: int,
+    tenant_id: uuid.UUID,
+    job_id: uuid.UUID | None,
+    job_claim_token: uuid.UUID | None,
+) -> None:
+    with session.begin():
+        document = session.scalar(
+            select(Document)
+            .where(Document.id == document_id, Document.tenant_id == tenant_id)
+            .with_for_update()
+        )
+        if document is None:
+            raise IngestionError("document version does not exist for the requested tenant")
+        if document.deleted_at is not None:
+            raise IngestionCanceledError("document was deleted before ingestion could continue")
+        if job_id is not None or job_claim_token is not None:
+            job = session.scalar(
+                select(IngestionJob).where(
+                    IngestionJob.id == job_id,
+                    IngestionJob.document_id == document_id,
+                    IngestionJob.version == version,
+                    IngestionJob.tenant_id == tenant_id,
+                    IngestionJob.status == JobStatus.PROCESSING,
+                    IngestionJob.claim_token == job_claim_token,
+                )
+            )
+            if job is None:
+                raise IngestionCanceledError("ingestion job ownership is no longer valid")
+
+
 def _update_job(
     session: Session,
     *,
@@ -191,6 +229,14 @@ def _ingest_document_version(
     object_key, expected_sha256 = _load_version_metadata(session, document_id, version, tenant_id)
     if object_key != document_version_object_key(document_id, version):
         raise SourceIntegrityError("the stored source object reference is invalid")
+    _ensure_ingestion_allowed(
+        session,
+        document_id=document_id,
+        version=version,
+        tenant_id=tenant_id,
+        job_id=job_id,
+        job_claim_token=job_claim_token,
+    )
     source = _retrieve_source(
         object_storage,
         bucket=app_settings.minio_bucket,
@@ -211,6 +257,15 @@ def _ingest_document_version(
         raise DocumentProcessingError(str(exc)) from exc
     if not chunks:
         raise DocumentProcessingError("the PDF produced no text chunks")
+
+    _ensure_ingestion_allowed(
+        session,
+        document_id=document_id,
+        version=version,
+        tenant_id=tenant_id,
+        job_id=job_id,
+        job_claim_token=job_claim_token,
+    )
 
     index_config = config or IndexConfiguration.from_settings(app_settings)
     provider = embedding_provider or create_embedding_provider(app_settings)

@@ -213,6 +213,29 @@ authorization and can be delayed.
 **Reconsider if:** A policy-enforcement layer or database row-level security is
 introduced with equivalent coverage and measured operational benefits.
 
+## ADR-024 — PostgreSQL tombstones with durable physical cleanup
+
+**Status:** Accepted
+
+**Decision:** Document deletion is a tenant-authorized PostgreSQL tombstone.
+The transaction cancels eligible ingestion jobs and creates one cleanup task per
+immutable source object. Qdrant and MinIO cleanup happen later through bounded,
+revalidated reconciliation; neither external store participates in the delete
+transaction.
+
+**Reasoning:** Retrieval correctness needs an immediate authoritative state
+change, while external deletion is failure-prone and cannot be atomic with
+PostgreSQL. Durable tasks make MinIO failures observable and recoverable.
+
+**Concurrency:** Publication and deletion lock the document row. A canceled
+processing job retains its lease expiry so stale work is fenced and cleanup does
+not immediately race a known worker. Python work is not forcibly terminated.
+
+**Tradeoff:** Objects and vectors can remain physically present after logical
+revocation. Backups, replicas, and object-store versioning may retain data
+beyond application cleanup. Requests that validated evidence before the delete
+commit may finish using that already-authorized context.
+
 ## ADR-012 — Document correctness before retrieval optimization
 
 **Status:** Accepted

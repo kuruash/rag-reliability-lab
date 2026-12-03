@@ -97,6 +97,7 @@ Stores authoritative metadata, including:
 - Index manifests
 - Ingestion jobs
 - Transactional outbox events
+- Durable document source-cleanup tasks
 - Experiment metadata and observations
 
 PostgreSQL determines whether a document version is valid and eligible for retrieval.
@@ -125,6 +126,35 @@ publish and process persisted outbox events on a named Redis stream.
 Workers perform parsing, chunking, embedding generation, indexing, and verification.
 
 The system assumes at-least-once delivery. Workers must tolerate duplicate processing.
+
+### Deletion lifecycle
+
+`DELETE /api/v1/documents/{id}` authenticates the request, locks the
+tenant-owned document row, and commits `deleted_at` without contacting MinIO,
+Qdrant, or Redis. Repeating the request returns the same `204 No Content`; a
+cross-tenant or unknown ID returns `404`. The document and version history are
+retained internally, while public metadata and version-history reads,
+replacement, search, and chat treat the tombstoned document as absent.
+
+Pending, processing, and retry-pending jobs are durably changed to `canceled`.
+Delayed or duplicate Redis events are acknowledged only after a worker observes
+that terminal state and are not retried as infrastructure failures. A
+processing job retains its lease expiry as a bounded grace period for stale
+work. Workers recheck deletion before source processing, before indexing, and
+through the publication transaction's document lock.
+
+Publication and deletion serialize on the document row. If deletion commits
+first, publication fails; if publication commits first, the subsequent delete
+immediately revokes retrieval visibility. Already-running Python work is not
+forcibly terminated; it exits at safe checkpoints and any Qdrant side effects
+remain derived and non-searchable.
+
+Each deleted version creates one durable, tenant-scoped source-cleanup task.
+The bounded reconciliation CLI processes these tasks after known leases expire,
+derives the object key from PostgreSQL document/version identity, and deletes
+only that exact MinIO object. Failures remain retryable or terminal. Neither
+cleanup path claims physical erasure from backups, replicas, or object-store
+version history.
 
 ### Experiment framework
 
@@ -405,17 +435,20 @@ model, revision, dimension, distance, collection, and configuration hash.
 `GET /api/v1/documents/{id}` returns `desired_version`, nullable
 `active_version`, `deleted_at`, and an explicit `update_status` of `pending`,
 `update_pending`, `current`, or `deleted`. Version history is newest-first and
-supports bounded `limit` and `offset` parameters (limit 1–100). Both reads and
-updates use the trusted development tenant identity in the current local
-configuration; authentication-backed tenant identity remains a later
-security milestone.
+supports bounded `limit` and `offset` parameters (limit 1–100). After logical
+deletion, both endpoints return `404` to external callers; tombstone metadata
+remains available to internal reconciliation.
 
 Upload and update acceptance now return HTTP 202 only after the database has
 durably committed the version, job, and outbox event. The job status endpoint
 is tenant-scoped. A pending job does not mean Redis delivery or processing has
 started; those behaviors begin with a later dispatcher/worker milestone.
 
-Deletion distinguishes immediate logical revocation from eventual physical cleanup.
+`DELETE /api/v1/documents/{id}` returns `204 No Content` after the PostgreSQL
+tombstone and job cancellation state commit. It does not claim that MinIO or
+Qdrant data has already been removed. Run `python -m rag_lab.cli reconcile
+--dry-run` to inspect bounded vector and source cleanup, or `--execute` to
+perform revalidated cleanup.
 
 The experiment runner is a separate CLI, not a public API.
 

@@ -28,6 +28,9 @@ add environment-controlled failure switches to the application.
 | Out-of-order completion | Two real events are read, then processed in reverse order | The newer desired version remains active; the old job becomes terminally failed |
 | Retrieval after deletion | Delete state is committed while vectors remain | PostgreSQL read-time validation returns no evidence |
 | Obsolete-vector cleanup | Real reconciliation scan and narrow point deletion | Active/in-flight points are protected; obsolete points are idempotently removable |
+| Logical deletion | API tombstone while jobs/events and derived data exist | New reads reject the document; jobs cancel and cleanup remains durable |
+| Deletion during processing | Barrier around a real worker invocation | Completion is fenced; a delayed event is later acknowledged as canceled |
+| MinIO cleanup failure | Failing storage adapter after committed tombstone | Cleanup task records retryable failure and succeeds on a later bounded run |
 
 Existing focused tests also cover dispatcher claims and retries
 (`tests/integration/test_dispatcher.py`), worker claims and heartbeats
@@ -73,3 +76,8 @@ and the bounded reconciler can remove safe candidates later.
 - The suite does not yet measure a production-scale cleanup deadline or run a
   multi-process kill-at-checkpoint matrix.
 - Redis remains at-least-once delivery. It is not an exactly-once queue.
+- Logical deletion does not forcibly stop an already-running Python call or an
+  already-started LLM request. The tested boundary is PostgreSQL commit plus
+  safe worker checkpoints.
+- Application cleanup cannot guarantee removal from backups, replicas, or
+  object-store version history.
