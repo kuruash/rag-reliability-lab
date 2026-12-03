@@ -405,6 +405,7 @@ def search_documents(
             overfetch_factor=settings.search_overfetch_factor,
             max_top_k=settings.search_max_top_k,
             max_candidates=settings.search_max_candidates,
+            consistency_retries=settings.search_consistency_retries,
         )
     except RetrievalConfigurationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

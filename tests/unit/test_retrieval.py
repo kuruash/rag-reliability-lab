@@ -3,12 +3,16 @@ from types import SimpleNamespace
 
 import pytest
 from qdrant_client import models
+from sqlalchemy.exc import SQLAlchemyError
 
 from rag_lab.chunking import TextChunk
 from rag_lab.indexing import IndexConfiguration, chunk_content_hash, deterministic_point_id
 from rag_lab.retrieval import (
+    Evidence,
     RetrievalConfigurationError,
+    RetrievalDatabaseError,
     SearchResult,
+    revalidate_evidence,
     search_evidence,
 )
 
@@ -37,6 +41,11 @@ class FakeSession:
 
     def execute(self, statement):
         return [(DOCUMENT_ID, 1, 1)]
+
+
+class FailingSession(FakeSession):
+    def execute(self, statement):
+        raise SQLAlchemyError("database unavailable")
 
 
 class FakeQdrant:
@@ -144,5 +153,46 @@ def test_incompatible_query_embedding_is_rejected() -> None:
             query="policy",
             tenant_id=TENANT_ID,
             provider=WrongDimensionProvider(),
+            config=config(),
+        )
+
+
+def test_final_revalidation_preserves_valid_evidence() -> None:
+    item = Evidence(
+        document_id=DOCUMENT_ID,
+        version=1,
+        page_number=2,
+        chunk_index=0,
+        text="validated source",
+        score=0.91,
+        point_id=deterministic_point_id(
+            TextChunk(
+                document_id=DOCUMENT_ID,
+                version=1,
+                page_number=2,
+                chunk_index=0,
+                text="validated source",
+            ),
+            config().hash,
+        ),
+        content_hash=chunk_content_hash("validated source"),
+    )
+
+    assert revalidate_evidence(
+        FakeSession(),
+        (item,),
+        tenant_id=TENANT_ID,
+        config=config(),
+    ) == (item,)
+
+
+def test_final_revalidation_fails_closed_for_database_errors() -> None:
+    item = Evidence(DOCUMENT_ID, 1, 2, 0, "validated source", 0.91)
+
+    with pytest.raises(RetrievalDatabaseError, match="validation failed"):
+        revalidate_evidence(
+            FailingSession(),
+            (item,),
+            tenant_id=TENANT_ID,
             config=config(),
         )

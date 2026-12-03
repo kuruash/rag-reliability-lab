@@ -9,7 +9,7 @@ from rag_lab import main as main_module
 from rag_lab.chunking import TextChunk
 from rag_lab.config import settings
 from rag_lab.db import get_session
-from rag_lab.documents import DEV_TENANT_ID
+from rag_lab.documents import DEV_TENANT_ID, delete_document
 from rag_lab.indexing import IndexConfiguration, index_chunks
 from rag_lab.models import Document, DocumentVersion, Tenant, VersionStatus
 from rag_lab.publication import publish_version
@@ -31,10 +31,13 @@ class FakeLLMProvider:
     def __init__(self, answer: str):
         self.answer = answer
         self.calls = 0
+        self.before_return = None
 
     def generate(self, *, system_prompt: str, user_prompt: str) -> str:
         self.calls += 1
         assert "<untrusted_document_text>" in user_prompt
+        if self.before_return is not None:
+            self.before_return()
         return self.answer
 
 
@@ -124,6 +127,39 @@ def create_active_document(database_engine, qdrant, config) -> uuid.UUID:
         return document_id
 
 
+def create_indexed_replacement(database_engine, qdrant, config, document_id: uuid.UUID) -> None:
+    with Session(database_engine) as session:
+        document = session.get(Document, document_id)
+        assert document is not None
+        document.desired_version = 2
+        session.add(
+            DocumentVersion(
+                document_id=document_id,
+                version=2,
+                object_key=f"documents/{uuid.uuid4()}/source.pdf",
+                sha256="b" * 64,
+                status=VersionStatus.PENDING,
+            )
+        )
+        session.commit()
+        index_chunks(
+            session=session,
+            qdrant_client=qdrant,
+            chunks=(
+                TextChunk(
+                    document_id=document_id,
+                    version=2,
+                    page_number=3,
+                    chunk_index=0,
+                    text="Employees may work remotely three days.",
+                ),
+            ),
+            provider=DeterministicEmbeddingProvider(),
+            tenant_id=DEV_TENANT_ID,
+            config=config,
+        )
+
+
 def test_chat_returns_grounded_answer_and_source_metadata(chat_resources) -> None:
     client, database_engine, qdrant, config, llm_provider = chat_resources
     document_id = create_active_document(database_engine, qdrant, config)
@@ -175,3 +211,50 @@ def test_chat_returns_insufficient_evidence_without_calling_llm(chat_resources) 
     assert response.json()["status"] == "insufficient_evidence"
     assert response.json()["citations"] == []
     assert llm_provider.calls == 0
+
+
+def test_chat_abstains_when_deletion_commits_during_generation(chat_resources) -> None:
+    client, database_engine, qdrant, config, llm_provider = chat_resources
+    document_id = create_active_document(database_engine, qdrant, config)
+
+    def delete_document_before_return() -> None:
+        with Session(database_engine) as delete_session:
+            delete_document(
+                session=delete_session,
+                document_id=document_id,
+                tenant_id=DEV_TENANT_ID,
+            )
+
+    llm_provider.before_return = delete_document_before_return
+    response = client.post("/api/v1/chat", json={"question": "How many remote days?"})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "abstained"
+    assert response.json()["reason"] == "evidence_changed_during_generation"
+    assert response.json()["citations"] == []
+    assert llm_provider.calls == 1
+
+
+def test_chat_abstains_when_replacement_publishes_during_generation(chat_resources) -> None:
+    client, database_engine, qdrant, config, llm_provider = chat_resources
+    document_id = create_active_document(database_engine, qdrant, config)
+    create_indexed_replacement(database_engine, qdrant, config, document_id)
+
+    def publish_replacement_before_return() -> None:
+        with Session(database_engine) as publish_session:
+            publish_version(
+                publish_session,
+                document_id,
+                2,
+                tenant_id=DEV_TENANT_ID,
+                index_config_hash=config.hash,
+            )
+
+    llm_provider.before_return = publish_replacement_before_return
+    response = client.post("/api/v1/chat", json={"question": "How many remote days?"})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "abstained"
+    assert response.json()["reason"] == "evidence_changed_during_generation"
+    assert response.json()["citations"] == []
+    assert llm_provider.calls == 1

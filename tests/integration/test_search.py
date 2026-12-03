@@ -5,8 +5,10 @@ import pytest
 from qdrant_client import QdrantClient, models
 from sqlalchemy.orm import Session
 
+from rag_lab import retrieval as retrieval_module
 from rag_lab.chunking import TextChunk
 from rag_lab.config import settings
+from rag_lab.documents import delete_document
 from rag_lab.indexing import IndexConfiguration, _payload, deterministic_point_id, index_chunks
 from rag_lab.models import Document, DocumentVersion, Tenant, VersionStatus
 from rag_lab.publication import publish_version
@@ -271,3 +273,97 @@ def test_search_qdrant_failure_is_controlled(session: Session, search_resources)
             provider=DeterministicProvider(),
             config=config,
         )
+
+
+def test_search_final_checkpoint_excludes_document_deleted_during_search(
+    session: Session, search_resources, monkeypatch
+) -> None:
+    qdrant, config = search_resources
+    tenant_id = uuid.uuid4()
+    session.add(Tenant(id=tenant_id, name=f"delete-race-tenant-{uuid.uuid4()}"))
+    session.commit()
+    document_id = make_active_document(
+        session, qdrant, config, tenant_id, f"delete-race-{uuid.uuid4()}", "race content"
+    )
+    original_revalidate = retrieval_module.revalidate_evidence
+    deleted = False
+
+    def delete_before_checkpoint(*args, **kwargs):
+        nonlocal deleted
+        if not deleted:
+            deleted = True
+            with Session(session.get_bind()) as delete_session:
+                delete_document(
+                    session=delete_session,
+                    document_id=document_id,
+                    tenant_id=kwargs["tenant_id"],
+                )
+        return original_revalidate(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval_module, "revalidate_evidence", delete_before_checkpoint)
+    result = search_evidence(
+        session=session,
+        qdrant_client=qdrant,
+        query="race content",
+        tenant_id=tenant_id,
+        provider=DeterministicProvider(),
+        config=config,
+        consistency_retries=1,
+    )
+
+    assert deleted is True
+    assert result.evidence == ()
+    assert result.reason == "evidence_changed_during_search"
+
+
+def test_search_retries_after_replacement_and_never_mixes_versions(
+    session: Session, search_resources, monkeypatch
+) -> None:
+    qdrant, config = search_resources
+    tenant_id = uuid.uuid4()
+    session.add(Tenant(id=tenant_id, name=f"publish-race-tenant-{uuid.uuid4()}"))
+    session.commit()
+    document_id = make_active_document(
+        session, qdrant, config, tenant_id, f"publish-race-{uuid.uuid4()}", "old content"
+    )
+    add_active_replacement(session, qdrant, config, document_id, tenant_id, "new content")
+    with Session(session.get_bind()) as setup_session:
+        document = setup_session.get(Document, document_id)
+        assert document is not None
+        document.active_version = 1
+        setup_session.get(DocumentVersion, (document_id, 1)).status = VersionStatus.ACTIVE
+        setup_session.get(DocumentVersion, (document_id, 2)).status = VersionStatus.INDEXED
+        setup_session.commit()
+
+    original_revalidate = retrieval_module.revalidate_evidence
+    published = False
+
+    def publish_before_checkpoint(*args, **kwargs):
+        nonlocal published
+        if not published:
+            published = True
+            publish_version(
+                session,
+                document_id,
+                2,
+                tenant_id=tenant_id,
+                index_config_hash=config.hash,
+            )
+        return original_revalidate(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval_module, "revalidate_evidence", publish_before_checkpoint)
+    result = search_evidence(
+        session=session,
+        qdrant_client=qdrant,
+        query="content",
+        tenant_id=tenant_id,
+        provider=DeterministicProvider(),
+        config=config,
+        top_k=2,
+        overfetch_factor=3,
+        consistency_retries=1,
+    )
+
+    assert published is True
+    assert result.evidence
+    assert {item.version for item in result.evidence} == {2}

@@ -14,7 +14,7 @@ from rag_lab.generation import (
     validate_generation,
 )
 from rag_lab.indexing import IndexConfiguration
-from rag_lab.retrieval import SearchResult, search_evidence
+from rag_lab.retrieval import SearchResult, revalidate_evidence, search_evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +48,7 @@ def answer_question(
         overfetch_factor=config.search_overfetch_factor,
         max_top_k=config.search_max_top_k,
         max_candidates=config.search_max_candidates,
+        consistency_retries=config.search_consistency_retries,
     )
     if not retrieval.evidence:
         return ChatResult(
@@ -73,6 +74,19 @@ def answer_question(
         user_prompt=build_generation_prompt(question, context),
     )
     generation = validate_generation(answer, context)
+    final_evidence = revalidate_evidence(
+        session,
+        tuple(item.evidence for item in context.items),
+        tenant_id=tenant_id,
+        config=index_config,
+    )
+    if len(final_evidence) != len(context.items):
+        return ChatResult(
+            answer="I could not return an answer because the supporting evidence changed.",
+            status="abstained",
+            reason="evidence_changed_during_generation",
+            generation=None,
+        )
     return ChatResult(
         answer=generation.answer,
         status=generation.status,

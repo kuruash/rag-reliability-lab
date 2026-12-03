@@ -380,6 +380,14 @@ index manifest in PostgreSQL. If no candidates or no authorized evidence
 remain, `evidence` is empty and `reason` identifies the case. Search does not
 cache responses or generate answers.
 
+Before returning, search performs one additional batched PostgreSQL evidence
+check. It rechecks tenant ownership, deletion, current active version, the
+approved manifest, deterministic point identity, and source content hash. If a
+concurrent publication or deletion invalidates the selected set, search makes
+at most `RAG_LAB_SEARCH_CONSISTENCY_RETRIES` bounded retry and never returns
+unchecked Qdrant payloads. This is a read-time consistency checkpoint, not a
+strictly linearizable response guarantee.
+
 Document updates and history are available through:
 
 ```bash
@@ -518,6 +526,14 @@ superseded, pending, incomplete, or unauthorized evidence to the LLM. Empty
 validated retrieval returns `insufficient_evidence` without calling the LLM.
 Missing or fabricated citation IDs return `abstained` with no citations; the
 application never invents replacement citations.
+
+After generation, chat revalidates the entire context in a fresh PostgreSQL
+transaction. If deletion or replacement invalidated any context item, the
+generated answer is discarded and the response is `abstained` with reason
+`evidence_changed_during_generation`. The whole context is checked, not only
+the cited chunks, because uncited text may have influenced the answer. An
+external provider may already have received the text before this checkpoint;
+the application cannot retract that request.
 
 The configured provider is an OpenAI-compatible HTTP endpoint. Set
 `RAG_LAB_LLM_API_KEY` locally and configure `RAG_LAB_LLM_BASE_URL`,

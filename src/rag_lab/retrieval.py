@@ -37,6 +37,8 @@ class Evidence:
     chunk_index: int
     text: str
     score: float
+    point_id: str | None = None
+    content_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +129,56 @@ def _validated_pairs(
     return {pair: count for pair, count in valid.items() if pair in pairs}
 
 
+def revalidate_evidence(
+    session: Session,
+    evidence: tuple[Evidence, ...] | list[Evidence],
+    *,
+    tenant_id: uuid.UUID,
+    config: IndexConfiguration,
+) -> tuple[Evidence, ...]:
+    """Validate an already-selected evidence set at a fresh PostgreSQL checkpoint.
+
+    The query is batched by document/version pair. Qdrant is not consulted here:
+    its payload was validated when the evidence was selected, and the
+    deterministic point ID plus content hash are checked again locally.
+    """
+    if not evidence:
+        return ()
+    items = tuple(evidence)
+    pairs = {(item.document_id, item.version) for item in items}
+    valid_pairs = _validated_pairs(
+        session,
+        pairs=pairs,
+        tenant_id=tenant_id,
+        config=config,
+    )
+    valid: list[Evidence] = []
+    for item in items:
+        expected_chunk_count = valid_pairs.get((item.document_id, item.version))
+        if expected_chunk_count is None:
+            continue
+        if item.page_number < 1 or item.chunk_index < 0:
+            continue
+        if item.chunk_index >= expected_chunk_count:
+            continue
+        if item.content_hash is not None and item.content_hash != chunk_content_hash(item.text):
+            continue
+        expected_point_id = deterministic_point_id(
+            TextChunk(
+                document_id=item.document_id,
+                version=item.version,
+                page_number=item.page_number,
+                chunk_index=item.chunk_index,
+                text=item.text,
+            ),
+            config.hash,
+        )
+        if item.point_id is not None and item.point_id != expected_point_id:
+            continue
+        valid.append(item)
+    return tuple(valid)
+
+
 def search_evidence(
     *,
     session: Session,
@@ -139,6 +191,7 @@ def search_evidence(
     overfetch_factor: int = 3,
     max_top_k: int = 50,
     max_candidates: int = 200,
+    consistency_retries: int = 1,
 ) -> SearchResult:
     if not query.strip():
         raise RetrievalConfigurationError("query must not be empty")
@@ -146,6 +199,8 @@ def search_evidence(
         raise RetrievalConfigurationError(f"top_k must be between 1 and {max_top_k}")
     if overfetch_factor < 1:
         raise RetrievalConfigurationError("overfetch_factor must be greater than zero")
+    if consistency_retries < 0:
+        raise RetrievalConfigurationError("consistency_retries must not be negative")
     _validate_provider(provider, config)
     _validate_collection(qdrant_client, config)
 
@@ -234,6 +289,8 @@ def search_evidence(
                     chunk_index=chunk_index,
                     text=text,
                     score=float(point.score),
+                    point_id=str(point.id),
+                    content_hash=payload["content_hash"],
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -243,4 +300,30 @@ def search_evidence(
 
     if not evidence:
         return SearchResult(evidence=(), reason="no_authorized_evidence")
-    return SearchResult(evidence=tuple(evidence), reason=None)
+    final_evidence = revalidate_evidence(
+        session,
+        evidence,
+        tenant_id=tenant_id,
+        config=config,
+    )
+    if len(final_evidence) != len(evidence) and consistency_retries:
+        retried = search_evidence(
+            session=session,
+            qdrant_client=qdrant_client,
+            query=query,
+            tenant_id=tenant_id,
+            provider=provider,
+            config=config,
+            top_k=top_k,
+            overfetch_factor=overfetch_factor,
+            max_top_k=max_top_k,
+            max_candidates=max_candidates,
+            consistency_retries=consistency_retries - 1,
+        )
+        if not retried.evidence:
+            return SearchResult(evidence=(), reason="evidence_changed_during_search")
+        return retried
+    if not final_evidence:
+        return SearchResult(evidence=(), reason="evidence_changed_during_search")
+    reason = "evidence_changed_during_search" if len(final_evidence) < len(evidence) else None
+    return SearchResult(evidence=final_evidence, reason=reason)

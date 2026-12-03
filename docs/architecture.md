@@ -350,6 +350,26 @@ citation proves only that the cited item was supplied to the model, not that
 the model's statement is entailed by that source. This milestone does not
 claim immunity to prompt injection or semantic grounding failure.
 
+### Retrieval consistency checkpoint
+
+Search performs a second, batched PostgreSQL validation checkpoint after it has
+selected Qdrant candidates. That checkpoint rechecks tenant ownership, the
+non-deleted document, current active version, active status, the approved
+manifest, deterministic point identity, and content hash. If the evidence set
+changed, search retries at most the configured
+`RAG_LAB_SEARCH_CONSISTENCY_RETRIES` times; it never falls back to unchecked
+Qdrant results. A retry can return the newer active version, while a fully
+invalidated set returns an explicit empty result.
+
+Chat validates the entire context again after the LLM returns and before the
+HTTP response is constructed. It abstains if any context item is no longer
+valid, rather than retaining an answer influenced by invalidated uncited text.
+The final check uses a fresh PostgreSQL transaction and holds no lock while
+Qdrant or the LLM is running. This is a read-time validation contract, not
+strict linearizability: deletion or publication can commit after the final
+checkpoint and before response bytes reach a client. Evidence already sent to
+an external LLM cannot be withdrawn retroactively.
+
 Final-answer caching is excluded from the initial implementation.
 
 ## 6. PostgreSQL database architecture
