@@ -10,9 +10,10 @@ from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
+from rag_lab.object_cleanup import DocumentObjectReconciler
 from rag_lab.reconciliation import QdrantReconciler, ReconciliationError
 from rag_lab.redis_streams import RedisStreamConsumer, RedisStreamPublisher, create_redis_client
-from rag_lab.storage_clients import create_qdrant_client, create_storage_clients
+from rag_lab.storage_clients import create_storage_clients
 from rag_lab.worker import IngestionWorker
 
 
@@ -161,25 +162,38 @@ def run_worker(*, poll: bool) -> int:
 
 def run_reconcile(*, dry_run: bool) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    qdrant_client = create_qdrant_client(settings)
     try:
-        report = QdrantReconciler(qdrant_client=qdrant_client, config=settings).reconcile(
-            dry_run=dry_run
-        )
+        with create_storage_clients(settings) as clients:
+            qdrant_error = None
+            try:
+                report = QdrantReconciler(qdrant_client=clients.qdrant, config=settings).reconcile(
+                    dry_run=dry_run
+                )
+            except ReconciliationError as exc:
+                qdrant_error = str(exc)
+                report = None
+            object_report = DocumentObjectReconciler(
+                object_storage=clients.object_storage,
+                session_factory=SessionLocal,
+                config=settings,
+            ).reconcile(dry_run=dry_run)
         mode = "dry-run" if dry_run else "execute"
-        print(
-            f"reconcile {mode}: examined={report.examined} eligible={report.eligible} "
+        qdrant_summary = (
+            f"qdrant_error={qdrant_error}"
+            if qdrant_error is not None
+            else f"examined={report.examined} eligible={report.eligible} "
             f"deleted={report.deleted} skipped={report.skipped} failed={report.failed}"
         )
-        return 0 if report.failed == 0 else 1
-    except ReconciliationError as exc:
-        print(f"reconcile failed: {exc}", file=sys.stderr)
-        return 1
+        print(
+            f"reconcile {mode}: qdrant_{qdrant_summary}; "
+            f"objects_examined={object_report.examined} objects_eligible={object_report.eligible} "
+            f"objects_deleted={object_report.deleted} objects_skipped={object_report.skipped} "
+            f"objects_failed={object_report.failed}"
+        )
+        return 0 if qdrant_error is None and object_report.failed == 0 else 1
     except Exception as exc:
         print(f"reconcile failed: {type(exc).__name__}", file=sys.stderr)
         return 1
-    finally:
-        qdrant_client.close()
 
 
 if __name__ == "__main__":

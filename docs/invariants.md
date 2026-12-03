@@ -130,10 +130,17 @@ Implementation mechanism:
 - Authoritative deletion state in PostgreSQL.
 - Read-time evidence validation.
 - Explicit synchronization or final validation for overlapping reads.
+- Tenant-scoped deletion locks the document row before canceling jobs.
+- Publication rechecks the locked document and current job ownership.
+- Qdrant and MinIO physical cleanup is delayed and revalidated.
 
 Primary test: F-005.
 
-The exact concurrency boundary for requests already in flight must be specified and tested before claiming stronger deletion consistency.
+Consistency boundary: deletion takes effect when its PostgreSQL transaction
+commits. New retrieval validation after that point excludes the document. A
+request or chat generation that already validated evidence before the commit
+may finish with that evidence; Python workers are not forcibly terminated.
+Stronger cancellation of already-running LLM calls is deferred.
 
 ## INV-06 — Tenant isolation
 
@@ -241,5 +248,10 @@ The experiment runner must distinguish intentionally introduced faults from fail
 | INV-05 | Implemented | Deletion-boundary retrieval test | Yes, within the documented read-time boundary |
 | INV-06 | Implemented | Search, chat, API, and worker tenant-isolation tests | Yes |
 | INV-07 | Implemented | Outbox and completion-before-XACK recovery tests | Yes |
+
+Deletion tests additionally cover tenant-authorized tombstones, idempotent
+repeated deletion, canceled pending and processing jobs, delayed Redis event
+acknowledgment, publication fencing, read-time search/chat exclusion, durable
+MinIO cleanup retries, and tenant-scoped cleanup protection.
 
 Update this table only when the implementation and corresponding tests provide supporting evidence.

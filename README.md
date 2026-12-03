@@ -467,6 +467,27 @@ publication or new job claim from racing the decision. Qdrant failures are
 reported and remain retryable. Physical cleanup is separate from immediate
 retrieval invisibility, which continues to come from PostgreSQL validation.
 
+Delete a document through the authenticated API:
+
+```bash
+curl -i -X DELETE http://127.0.0.1:8000/api/v1/documents/<document-id>
+```
+
+The endpoint returns `204` after the PostgreSQL tombstone commits. Repeated
+deletion is idempotent. Public document metadata, version history, replacement,
+search, and chat return no document content after that commit. Pending or
+processing jobs become `canceled`; delayed Redis events are acknowledged by a
+worker without retrying them. MinIO originals and Qdrant points remain subject
+to bounded reconciliation and are not claimed to be physically erased.
+
+The same reconciliation command also processes durable MinIO source-cleanup
+tasks using exact tenant/document/version object keys:
+
+```bash
+python -m rag_lab.cli reconcile --dry-run
+python -m rag_lab.cli reconcile --execute
+```
+
 Grounded chat is available at `POST /api/v1/chat`:
 
 ```bash

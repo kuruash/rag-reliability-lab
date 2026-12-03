@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,12 +13,14 @@ from rag_lab.config import settings
 from rag_lab.db import get_session
 from rag_lab.documents import (
     DeletedDocumentError,
+    DocumentDeletionError,
     DocumentNameConflictError,
     DocumentNotFoundError,
     UploadPersistenceError,
     UploadStorageError,
     UploadTooLargeError,
     UploadValidationError,
+    delete_document,
     store_document_replacement,
     store_document_upload,
 )
@@ -136,6 +138,7 @@ class JobResponse(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     failed_at: datetime | None
+    canceled_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -244,6 +247,21 @@ async def update_document(
     return response
 
 
+@app.delete("/api/v1/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_document_endpoint(
+    document_id: UUID,
+    session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
+) -> Response:
+    try:
+        delete_document(document_id=document_id, tenant_id=principal.tenant_id, session=session)
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="document not found") from exc
+    except DocumentDeletionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.get("/api/v1/jobs/{job_id}", response_model=JobResponse)
 def get_job(
     job_id: UUID,
@@ -269,6 +287,7 @@ def get_job(
         started_at=job.started_at,
         completed_at=job.completed_at,
         failed_at=job.failed_at,
+        canceled_at=job.canceled_at,
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
@@ -288,7 +307,7 @@ def get_document(
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
     if document.deleted_at is not None:
-        update_status = "deleted"
+        raise HTTPException(status_code=404, detail="document not found")
     elif document.active_version is None:
         update_status = "pending"
     elif document.desired_version != document.active_version:
@@ -325,6 +344,13 @@ def list_document_versions(
         )
     )
     if document_exists is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    deleted_at = session.scalar(
+        select(Document.deleted_at).where(
+            Document.id == document_id, Document.tenant_id == principal.tenant_id
+        )
+    )
+    if deleted_at is not None:
         raise HTTPException(status_code=404, detail="document not found")
     total = session.scalar(
         select(func.count())

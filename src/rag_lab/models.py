@@ -39,6 +39,15 @@ class JobStatus(enum.StrEnum):
     RETRY_PENDING = "retry_pending"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class CleanupStatus(enum.StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    RETRY_PENDING = "retry_pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 class TimestampMixin:
@@ -176,7 +185,9 @@ class IngestionJob(TimestampMixin, Base):
         ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
         UniqueConstraint("document_id", "version", name="uq_ingestion_jobs_document_version"),
         CheckConstraint(
-            "status IN ('pending', 'processing', 'retry_pending', 'completed', 'failed')",
+            "status IN ("
+            "'pending', 'processing', 'retry_pending', 'completed', 'failed', 'canceled'"
+            ")",
             name="ck_ingestion_jobs_status",
         ),
         CheckConstraint("attempts >= 0", name="ck_ingestion_jobs_attempts_nonnegative"),
@@ -197,6 +208,7 @@ class IngestionJob(TimestampMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -284,3 +296,47 @@ class IndexManifest(TimestampMixin, Base):
     distance_metric: Mapped[str] = mapped_column(String(32), nullable=False)
 
     document_version: Mapped[DocumentVersion] = relationship(back_populates="index_manifests")
+
+
+class DocumentCleanupTask(TimestampMixin, Base):
+    """Durable, tenant-scoped cleanup of one deleted source object."""
+
+    __tablename__ = "document_cleanup_tasks"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "version"],
+            ["document_versions.document_id", "document_versions.version"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "tenant_id"],
+            ["documents.id", "documents.tenant_id"],
+            name="fk_document_cleanup_tasks_document_tenant",
+        ),
+        ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
+        UniqueConstraint("document_id", "version", name="uq_document_cleanup_task_version"),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'retry_pending', 'completed', 'failed')",
+            name="ck_document_cleanup_tasks_status",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_document_cleanup_tasks_attempts_nonnegative"),
+        Index("ix_document_cleanup_tasks_eligible", "status", "next_attempt_at"),
+        Index("ix_document_cleanup_tasks_tenant_document", "tenant_id", "document_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    status: Mapped[CleanupStatus] = mapped_column(
+        String(32), nullable=False, default=CleanupStatus.PENDING
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

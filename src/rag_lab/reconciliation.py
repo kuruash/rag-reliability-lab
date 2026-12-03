@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from qdrant_client import QdrantClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from rag_lab.config import Settings, settings
@@ -106,12 +106,15 @@ class QdrantReconciler:
         return len(records), candidates
 
     @staticmethod
-    def _job_is_in_flight(job: IngestionJob | None) -> bool:
-        return job is not None and job.status in {
-            JobStatus.PENDING,
-            JobStatus.PROCESSING,
-            JobStatus.RETRY_PENDING,
-        }
+    def _job_is_in_flight(job: IngestionJob | None, now) -> bool:
+        return job is not None and (
+            job.status in {JobStatus.PENDING, JobStatus.PROCESSING, JobStatus.RETRY_PENDING}
+            or (
+                job.status == JobStatus.CANCELED
+                and job.claim_expires_at is not None
+                and job.claim_expires_at > now
+            )
+        )
 
     def _decision(
         self,
@@ -148,13 +151,17 @@ class QdrantReconciler:
             .with_for_update()
         )
 
+        now = session.scalar(select(func.now()))
+        if now is None:
+            raise ReconciliationError("PostgreSQL did not return the current time")
+
         if document.deleted_at is not None:
-            if self._job_is_in_flight(job):
+            if self._job_is_in_flight(job, now):
                 return None
             return "deleted_document"
 
         if document.active_version == candidate.version:
-            if self._job_is_in_flight(job):
+            if self._job_is_in_flight(job, now):
                 return None
             # The current runtime configuration is the approved retrieval configuration.
             if candidate.index_config_hash == self._index_config.hash:
@@ -167,7 +174,7 @@ class QdrantReconciler:
                 return "abandoned_configuration"
             return None
 
-        if self._job_is_in_flight(job):
+        if self._job_is_in_flight(job, now):
             return None
         if version.status == VersionStatus.SUPERSEDED:
             return "superseded"

@@ -12,7 +12,9 @@ from sqlalchemy.orm import Session
 
 from rag_lab.config import Settings, settings
 from rag_lab.models import (
+    CleanupStatus,
     Document,
+    DocumentCleanupTask,
     DocumentVersion,
     IngestionJob,
     JobStatus,
@@ -55,6 +57,10 @@ class DocumentNotFoundError(UploadPersistenceError):
 
 class DeletedDocumentError(UploadValidationError):
     """Raised when a deleted document cannot accept a replacement."""
+
+
+class DocumentDeletionError(RuntimeError):
+    """Raised when a document tombstone cannot be committed."""
 
 
 @dataclass(frozen=True)
@@ -333,3 +339,79 @@ def store_document_replacement(
         active_version=active_version,
         job_id=job_id,
     )
+
+
+def delete_document(
+    *,
+    document_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    session: Session,
+) -> bool:
+    """Commit a tenant-scoped tombstone and durable source cleanup tasks.
+
+    The document row is locked before jobs and versions are canceled. The lock
+    is also the serialization point used by publication, so a deletion that
+    commits first prevents publication; a publication that commits first is
+    immediately hidden by the tombstone.
+    """
+    try:
+        with session.begin():
+            document = session.scalar(
+                select(Document)
+                .where(Document.id == document_id, Document.tenant_id == tenant_id)
+                .with_for_update()
+            )
+            if document is None:
+                raise DocumentNotFoundError("document does not exist for the trusted tenant")
+            if document.deleted_at is not None:
+                return False
+
+            now = session.scalar(select(func.now()))
+            if now is None:
+                raise DocumentDeletionError("PostgreSQL did not return the deletion timestamp")
+            document.deleted_at = now
+
+            jobs = session.scalars(
+                select(IngestionJob)
+                .where(
+                    IngestionJob.document_id == document_id,
+                    IngestionJob.status.in_(
+                        [JobStatus.PENDING, JobStatus.PROCESSING, JobStatus.RETRY_PENDING]
+                    ),
+                )
+                .with_for_update()
+            ).all()
+            for job in jobs:
+                was_processing = job.status == JobStatus.PROCESSING
+                job.status = JobStatus.CANCELED
+                job.canceled_at = now
+                job.last_error = "document was deleted"
+                job.next_attempt_at = None
+                # Preserve an active lease until its expiry. Cleanup uses this
+                # grace period to avoid racing a stale source reader.
+                if not was_processing:
+                    job.claim_token = None
+                    job.claim_expires_at = None
+
+            versions = session.scalars(
+                select(DocumentVersion)
+                .where(DocumentVersion.document_id == document_id)
+                .with_for_update()
+            ).all()
+            for version in versions:
+                if version.status != VersionStatus.ACTIVE:
+                    version.status = VersionStatus.FAILED
+                session.add(
+                    DocumentCleanupTask(
+                        tenant_id=tenant_id,
+                        document_id=document_id,
+                        version=version.version,
+                        object_key=version.object_key,
+                        status=CleanupStatus.PENDING,
+                    )
+                )
+    except (DocumentNotFoundError, DocumentDeletionError):
+        raise
+    except SQLAlchemyError as exc:
+        raise DocumentDeletionError("document deletion could not be committed") from exc
+    return True
