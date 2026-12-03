@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from rag_lab.chunking import chunk_pages
 from rag_lab.config import Settings, settings
+from rag_lab.documents import document_version_object_key
 from rag_lab.embeddings import EmbeddingProvider, create_embedding_provider
 from rag_lab.indexing import IndexConfiguration, IndexingError, index_chunks
 from rag_lab.models import (
@@ -188,6 +189,8 @@ def _ingest_document_version(
     """Synchronously ingest, verify, and publish one trusted document version."""
     _require_clean_session(session)
     object_key, expected_sha256 = _load_version_metadata(session, document_id, version, tenant_id)
+    if object_key != document_version_object_key(document_id, version):
+        raise SourceIntegrityError("the stored source object reference is invalid")
     source = _retrieve_source(
         object_storage,
         bucket=app_settings.minio_bucket,

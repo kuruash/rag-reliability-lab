@@ -113,6 +113,24 @@ def test_production_rejects_development_identity_mode():
         Settings(environment="production", auth_mode="development")
 
 
+def test_default_settings_fail_closed_without_environment_configuration():
+    config = Settings(_env_file=None)
+
+    assert config.environment == "production"
+    assert config.auth_mode == "jwt"
+
+
+def test_production_rejects_non_https_jwks_configuration():
+    with pytest.raises(ValueError, match="JWKS URL must use HTTPS"):
+        Settings(
+            environment="production",
+            auth_mode="jwt",
+            auth_issuer="https://issuer.example.test",
+            auth_audience="rag-lab-api",
+            auth_jwks_url="http://issuer.example.test/.well-known/jwks.json",
+        )
+
+
 def test_missing_bearer_token_returns_401():
     config = Settings(
         environment="test",

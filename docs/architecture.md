@@ -77,6 +77,16 @@ not receive end-user tokens: they authorize jobs by locking the PostgreSQL
 job and checking its authoritative tenant, document, version, claim token, and
 lease. Redis tenant fields are consistency checks, not a source of trust.
 
+Tenant isolation is enforced again at each storage boundary. Jobs and outbox
+events have composite foreign keys tying their tenant to the document tenant.
+MinIO source keys are generated from the authorized document ID and version and
+are rejected if their stored shape does not match. Qdrant payload filters are
+defense in depth only; PostgreSQL validates every candidate before search or
+chat evidence is returned. Reconciliation uses the same tenant/document/version
+checks and never performs collection-wide deletion. The `(issuer, subject)`
+identity pair is unique, so the same subject string from two issuers cannot
+collide.
+
 ### PostgreSQL
 
 Stores authoritative metadata, including:

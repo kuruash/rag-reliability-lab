@@ -192,6 +192,27 @@ Randomized stress testing can be introduced later.
 
 Adapters can be added later if needed.
 
+## ADR-023 — Defense-in-depth tenant isolation
+
+**Status:** Accepted
+
+**Decision:** Derive tenant context only from a verified principal, enforce
+tenant/document relationships in PostgreSQL, derive and validate immutable
+MinIO keys, filter Qdrant by tenant, and revalidate Qdrant candidates in
+PostgreSQL. Redis events are untrusted delivery data and must match both the
+authoritative outbox row and ingestion job before a worker acts.
+
+**Reasoning:** Each system is a separate trust boundary. API checks alone do
+not protect internal workers, and vector payloads or queue fields can be
+tampered with or become stale.
+
+**Tradeoff:** Composite constraints and read-time validation add schema and
+query work. Physical object/vector cleanup remains separate from logical
+authorization and can be delayed.
+
+**Reconsider if:** A policy-enforcement layer or database row-level security is
+introduced with equivalent coverage and measured operational benefits.
+
 ## ADR-012 — Document correctness before retrieval optimization
 
 **Status:** Accepted
@@ -458,7 +479,8 @@ The following decisions are not yet finalized:
 5. Index manifest verification method.
 6. Specific Sentence Transformers model and revision.
 7. LLM provider and generation configuration.
-8. Authentication implementation for publicly accessible deployments.
+8. Authentication implementation for publicly accessible deployments (resolved
+   by ADR-022; provider provisioning remains deployment-specific).
 9. Backup, retention, and recovery objectives.
 10. Release deployment environment.
 

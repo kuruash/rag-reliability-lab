@@ -16,10 +16,11 @@ from rag_lab.ingestion.coordinator import (
     DocumentProcessingError,
     IngestionError,
     IngestionPublicationError,
+    SourceIntegrityError,
     SourceStorageError,
     ingest_document_version,
 )
-from rag_lab.models import Document, DocumentVersion, VersionStatus
+from rag_lab.models import Document, DocumentVersion, Tenant, VersionStatus
 from rag_lab.storage_clients import create_minio_client, create_qdrant_client, ensure_minio_bucket
 
 pytestmark = pytest.mark.integration
@@ -233,6 +234,42 @@ def test_partial_qdrant_failure_does_not_publish_or_mark_indexed(
     assert document is not None and document.active_version is None
     assert document_version is not None and document_version.status == VersionStatus.PENDING
     assert qdrant.count(collection_name=config.collection_name, exact=True).count == 1
+
+
+def test_invalid_cross_document_object_reference_is_rejected(
+    session: Session, ingestion_resources
+) -> None:
+    object_storage, qdrant, config, _ = ingestion_resources
+    tenant = Tenant(name=f"object-owner-{uuid.uuid4()}")
+    document = Document(
+        tenant=tenant,
+        name=f"object-reference-{uuid.uuid4()}.pdf",
+        desired_version=1,
+    )
+    document.versions.append(
+        DocumentVersion(
+            version=1,
+            object_key=f"documents/{uuid.uuid4()}/versions/1/source.pdf",
+            sha256="a" * 64,
+        )
+    )
+    session.add(document)
+    session.flush()
+    document_id = document.id
+    tenant_id = tenant.id
+    session.commit()
+
+    with pytest.raises(SourceIntegrityError, match="object reference is invalid"):
+        ingest_document_version(
+            session=session,
+            object_storage=object_storage,
+            qdrant_client=qdrant,
+            document_id=document_id,
+            version=1,
+            tenant_id=tenant_id,
+            embedding_provider=DeterministicProvider(),
+            config=config,
+        )
 
 
 def test_deleted_replacement_cannot_publish_over_previous_active_version(
