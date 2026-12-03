@@ -1,13 +1,15 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from rag_lab import main as main_module
 from rag_lab.config import settings
@@ -20,7 +22,17 @@ from rag_lab.ingestion.coordinator import (
     IngestionPublicationError,
     ingest_document_version,
 )
-from rag_lab.models import Document, DocumentVersion, Tenant, VersionStatus
+from rag_lab.models import (
+    CleanupStatus,
+    Document,
+    DocumentCleanupTask,
+    DocumentVersion,
+    IngestionJob,
+    JobStatus,
+    Tenant,
+    VersionStatus,
+)
+from rag_lab.object_cleanup import DocumentObjectReconciler
 from rag_lab.retrieval import search_evidence
 from rag_lab.storage_clients import create_minio_client, create_qdrant_client, ensure_minio_bucket
 
@@ -218,14 +230,19 @@ def test_failed_replacement_preserves_previous_active_version(lifecycle_resource
 
 
 def test_deleted_and_cross_tenant_document_access_is_rejected(lifecycle_resources) -> None:
-    client, database_engine, _, _, _, _ = lifecycle_resources
+    client, database_engine, object_storage, _, _, bucket = lifecycle_resources
     document_id = create_document(client, make_pdf("protected"))
+
+    assert client.delete(f"/api/v1/documents/{document_id}").status_code == 204
+    assert client.delete(f"/api/v1/documents/{document_id}").status_code == 204
     with Session(database_engine) as session:
         document = session.get(Document, document_id)
-        assert document is not None
-        document.deleted_at = document.created_at
-        session.commit()
+        assert document is not None and document.deleted_at is not None
+        version = session.get(DocumentVersion, (document_id, 1))
+        assert version is not None and version.status == VersionStatus.FAILED
 
+    assert client.get(f"/api/v1/documents/{document_id}").status_code == 404
+    assert client.get(f"/api/v1/documents/{document_id}/versions").status_code == 404
     update = client.put(
         f"/api/v1/documents/{document_id}",
         files={"file": ("replacement.pdf", make_pdf("not accepted"), "application/pdf")},
@@ -261,7 +278,116 @@ def test_deleted_and_cross_tenant_document_access_is_rejected(lifecycle_resource
         ).status_code
         == 404
     )
-    assert client.get(f"/api/v1/documents/{document_id}/versions").status_code == 200
+    stored = object_storage.get_object(
+        Bucket=bucket, Key=f"documents/{document_id}/versions/1/source.pdf"
+    )
+    stored["Body"].close()
+
+
+def test_delete_cancels_pending_job_and_preserves_source_for_cleanup(lifecycle_resources) -> None:
+    client, database_engine, object_storage, _, _, bucket = lifecycle_resources
+    document_id = create_document(client, make_pdf("pending protected"))
+    payload = client.get(f"/api/v1/documents/{document_id}")
+    assert payload.status_code == 200
+
+    assert client.delete(f"/api/v1/documents/{document_id}").status_code == 204
+    with Session(database_engine) as session:
+        document = session.get(Document, document_id)
+        assert document is not None and document.deleted_at is not None
+        job = document.versions[0].ingestion_job
+        assert job is not None and job.status == "canceled"
+
+    assert object_storage.list_objects_v2(Bucket=bucket).get("KeyCount") == 1
+
+
+def test_logical_delete_does_not_require_external_stores(lifecycle_resources, monkeypatch) -> None:
+    client, _, _, _, _, _ = lifecycle_resources
+    document_id = create_document(client, make_pdf("external stores are not needed"))
+
+    def unavailable():
+        raise AssertionError("logical deletion contacted external storage")
+
+    monkeypatch.setattr(main_module, "create_minio_client", unavailable)
+    monkeypatch.setattr(main_module, "create_qdrant_client", unavailable)
+    assert client.delete(f"/api/v1/documents/{document_id}").status_code == 204
+
+
+def test_delete_cancels_retry_pending_job(lifecycle_resources) -> None:
+    client, database_engine, _, _, _, _ = lifecycle_resources
+    document_id = create_document(client, make_pdf("retry pending"))
+    with Session(database_engine) as session:
+        job = session.scalar(
+            select(IngestionJob).where(
+                IngestionJob.document_id == document_id, IngestionJob.version == 1
+            )
+        )
+        assert job is not None
+        job.status = JobStatus.RETRY_PENDING
+        job.next_attempt_at = datetime.now(UTC) + timedelta(hours=1)
+        session.commit()
+
+    assert client.delete(f"/api/v1/documents/{document_id}").status_code == 204
+    with Session(database_engine) as session:
+        job = session.scalar(
+            select(IngestionJob).where(
+                IngestionJob.document_id == document_id, IngestionJob.version == 1
+            )
+        )
+        assert job is not None and job.status == JobStatus.CANCELED
+
+
+def test_deleted_source_cleanup_is_durable_idempotent_and_retryable(lifecycle_resources) -> None:
+    client, database_engine, object_storage, _, _, bucket = lifecycle_resources
+    document_id = create_document(client, make_pdf("cleanup me"))
+    assert client.delete(f"/api/v1/documents/{document_id}").status_code == 204
+    factory = sessionmaker(bind=database_engine, expire_on_commit=False)
+    with Session(database_engine) as session:
+        task = session.scalar(
+            select(DocumentCleanupTask).where(DocumentCleanupTask.document_id == document_id)
+        )
+        assert task is not None
+        task_id = task.id
+        job = session.scalar(
+            select(IngestionJob).where(
+                IngestionJob.document_id == document_id,
+                IngestionJob.version == task.version,
+            )
+        )
+        if job is not None:
+            job.claim_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    dry_run = DocumentObjectReconciler(
+        object_storage=object_storage, session_factory=factory, batch_size=1000
+    ).reconcile(dry_run=True)
+    assert dry_run.eligible >= 1 and dry_run.deleted == 0
+
+    class FailingStorage:
+        def delete_object(self, **_):
+            raise RuntimeError("injected MinIO outage")
+
+    failed = DocumentObjectReconciler(
+        object_storage=FailingStorage(), session_factory=factory, batch_size=1000
+    ).reconcile(dry_run=False)
+    assert failed.failed >= 1
+    with Session(database_engine) as session:
+        task = session.get(DocumentCleanupTask, task_id)
+        assert task is not None and task.status == CleanupStatus.RETRY_PENDING
+        task.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    cleaned = DocumentObjectReconciler(
+        object_storage=object_storage, session_factory=factory, batch_size=1000
+    ).reconcile(dry_run=False)
+    assert cleaned.deleted >= 1 and cleaned.failed == 0
+    assert object_storage.list_objects_v2(Bucket=bucket).get("KeyCount") == 0
+    repeated = DocumentObjectReconciler(
+        object_storage=object_storage, session_factory=factory, batch_size=1000
+    ).reconcile(dry_run=False)
+    with Session(database_engine) as session:
+        task = session.get(DocumentCleanupTask, task_id)
+        assert task is not None and task.status == CleanupStatus.COMPLETED
+    assert repeated.failed == 0
 
 
 def test_concurrent_replacements_receive_distinct_versions(lifecycle_resources) -> None:
