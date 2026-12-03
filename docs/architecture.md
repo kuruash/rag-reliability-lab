@@ -109,6 +109,10 @@ Stores embeddings and chunk metadata for similarity search.
 Qdrant is a derived search index, not the authoritative source of document lifecycle state.
 
 Physically stored chunks are not necessarily eligible to appear in application responses.
+Each verified index manifest also records chunk index, page number, and source
+content hash metadata. Retrieval compares these authoritative manifest values
+with Qdrant payloads, so a corrupted vector payload cannot change source
+provenance merely by retaining a valid point ID.
 
 ### Object storage
 
@@ -619,6 +623,12 @@ injection from true process-kill testing.
 ### Phase 4 — Security and retrieval correctness
 
 Complete tenant authorization, read-time validation, deletion guarantees, API hardening, and citation verification.
+
+Phase 4 security verification treats JWTs, Redis fields, Qdrant payloads,
+MinIO references, retrieved text, and LLM output as untrusted. The focused
+`make security-test` suite verifies these trust boundaries with isolated real
+services where relevant. It does not claim semantic prompt-injection immunity
+or exactly-once behavior.
 
 ### Phase 5 — Reliability experiments
 

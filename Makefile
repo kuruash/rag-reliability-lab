@@ -28,7 +28,7 @@ export RAG_LAB_QDRANT_HTTP_PORT RAG_LAB_QDRANT_GRPC_PORT RAG_LAB_QDRANT_URL
 export RAG_LAB_MINIO_ROOT_USER RAG_LAB_MINIO_ROOT_PASSWORD
 export RAG_LAB_MINIO_API_PORT RAG_LAB_MINIO_CONSOLE_PORT RAG_LAB_MINIO_ENDPOINT
 
-.PHONY: setup dev ingest dispatch-once dispatch-poll worker-once worker-poll test reliability-test lint format-check
+.PHONY: setup dev ingest dispatch-once dispatch-poll worker-once worker-poll test reliability-test security-test lint format-check
 
 setup:
 	@test -x "$(PYTHON_BIN)" || $(PYTHON) -m venv "$(VENV)"
@@ -69,6 +69,10 @@ test:
 reliability-test:
 	@$(PYTHON_BIN) -m pytest -q --junitxml=/tmp/rag-lab-reliability.xml tests/integration/test_reliability_async.py tests/integration/test_dispatcher.py tests/integration/test_worker.py tests/integration/test_ingestion.py tests/integration/test_reconciliation.py
 	@$(PYTHON_BIN) -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse("/tmp/rag-lab-reliability.xml").getroot(); skipped = sum(int(s.attrib.get("skipped", 0)) for s in root.iter("testsuite")); sys.exit(f"{skipped} test(s) were skipped") if skipped else sys.exit(0)'
+
+security-test:
+	@$(PYTHON_BIN) -m pytest -q --junitxml=/tmp/rag-lab-security.xml tests/unit/test_auth.py tests/unit/test_generation.py tests/unit/test_security_adversarial.py tests/integration/test_auth_api.py tests/integration/test_adversarial_security.py tests/integration/test_tenant_isolation.py tests/integration/test_worker.py tests/integration/test_reconciliation.py
+	@$(PYTHON_BIN) -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse("/tmp/rag-lab-security.xml").getroot(); skipped = sum(int(s.attrib.get("skipped", 0)) for s in root.iter("testsuite")); sys.exit(f"{skipped} test(s) were skipped") if skipped else sys.exit(0)'
 
 lint:
 	@$(PYTHON_BIN) -m ruff check .

@@ -177,6 +177,24 @@ items is insufficient because uncited context can influence generation.
 checkpoint but before response delivery. We do not hold database locks across
 Qdrant or LLM calls and do not claim strict linearizability.
 
+## ADR-026 — Authoritative indexed chunk metadata
+
+**Status:** Accepted
+
+**Decision:** Store each verified chunk's index, page number, and source content
+hash in the PostgreSQL index manifest. Retrieval must compare Qdrant payloads
+with this metadata in addition to checking the active version and tenant.
+
+**Reasoning:** Qdrant is a derived and independently mutable store. A point ID
+alone does not authorize page or text metadata, and a payload can be corrupted
+without changing the point ID. The manifest supplies a small authoritative
+provenance record without adding a chunk table.
+
+**Tradeoff:** Manifests are larger, and manifests created before this migration
+contain no provenance metadata and must be reindexed before their evidence is
+eligible. This still does not protect against an attacker who can modify
+PostgreSQL itself.
+
 ## ADR-010 — Docker Compose first
 
 **Status:** Accepted

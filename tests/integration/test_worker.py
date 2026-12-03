@@ -247,6 +247,57 @@ def test_forged_redis_tenant_cannot_authorize_a_job(database_engine, worker_reso
         assert rejected is not None and rejected.rejected_at is not None
 
 
+@pytest.mark.parametrize("field", ["event_id", "job_id", "document_id", "version", "event_type"])
+def test_forged_stream_identity_is_rejected(database_engine, worker_resources, field: str) -> None:
+    factory, config, redis_client = worker_resources
+    with Session(database_engine) as session:
+        event_id, job_id, document_id = make_event(session)
+        event = session.get(OutboxEvent, event_id)
+        assert event is not None
+        fields = {
+            "event_id": str(event.id),
+            "job_id": str(event.job_id),
+            "tenant_id": str(event.tenant_id),
+            "document_id": str(event.document_id),
+            "version": "1",
+            "event_type": event.event_type,
+            "payload_schema_version": "1",
+            "payload": json.dumps(event.payload),
+        }
+        payload = dict(event.payload)
+
+    if field == "event_id":
+        fields[field] = str(uuid.uuid4())
+    elif field == "job_id":
+        fields[field] = str(uuid.uuid4())
+        payload[field] = fields[field]
+    elif field == "document_id":
+        fields[field] = str(uuid.uuid4())
+        payload[field] = fields[field]
+    elif field == "version":
+        fields[field] = "2"
+        payload[field] = 2
+    else:
+        fields[field] = "unsupported_event"
+    fields["payload"] = json.dumps(payload)
+    redis_client.xadd(config.redis_stream, fields)
+
+    worker = IngestionWorker(
+        redis_consumer=RedisStreamConsumer(redis_client, config),
+        object_storage=None,
+        qdrant_client=None,
+        session_factory=factory,
+        config=config,
+        coordinator=lambda **_: pytest.fail("forged stream events must not be processed"),
+    )
+
+    report = worker.run_once()
+
+    assert report.rejected == 1
+    assert report.acknowledged == 1
+    assert job_id and document_id
+
+
 def test_expired_job_lease_is_recovered(database_engine, worker_resources) -> None:
     factory, config, redis_client = worker_resources
     with Session(database_engine) as session:

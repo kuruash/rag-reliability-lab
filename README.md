@@ -240,6 +240,23 @@ and PostgreSQL-validated, and workers verify Redis events against PostgreSQL.
 The default settings are fail-closed (`production`/JWT); local development must
 explicitly copy the development values from `.env.example`.
 
+Adversarial authentication, tenant-isolation, Qdrant-payload, Redis-message,
+prompt-injection, citation, and cleanup tests are documented in
+[Security Testing](docs/security-testing.md) and run with:
+
+```bash
+make security-test
+```
+
+The suite treats Qdrant, Redis, MinIO references, document text, and model
+output as untrusted. Citation syntax proves source-identifier validity, not
+semantic entailment or immunity to prompt injection.
+
+Migration `0011_manifest_chunk_metadata` adds authoritative page and source
+hash metadata to index manifests. Existing manifests created before this
+migration have no provenance metadata and are intentionally ineligible for
+retrieval until their versions are reindexed.
+
 An authenticated request example is:
 
 ```bash
