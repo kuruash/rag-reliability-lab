@@ -85,14 +85,19 @@ def _validated_pairs(
     pairs: set[tuple[uuid.UUID, int]],
     tenant_id: uuid.UUID,
     config: IndexConfiguration,
-) -> dict[tuple[uuid.UUID, int], int]:
+) -> dict[tuple[uuid.UUID, int], tuple[int, dict[int, dict[str, Any]]]]:
     if not pairs:
         return {}
     document_ids = {document_id for document_id, _ in pairs}
     try:
         with session.begin():
             rows = session.execute(
-                select(Document.id, DocumentVersion.version, IndexManifest.expected_chunk_count)
+                select(
+                    Document.id,
+                    DocumentVersion.version,
+                    IndexManifest.expected_chunk_count,
+                    IndexManifest.chunk_metadata,
+                )
                 .join(
                     DocumentVersion,
                     and_(
@@ -120,13 +125,30 @@ def _validated_pairs(
                     IndexManifest.distance_metric == config.distance_metric,
                 )
             )
-            valid = {
-                (document_id, version): expected_chunk_count
-                for document_id, version, expected_chunk_count in rows
-            }
+            valid = {}
+            for document_id, version, expected_chunk_count, chunk_metadata in rows:
+                if not isinstance(chunk_metadata, list):
+                    continue
+                metadata_by_index: dict[int, dict[str, Any]] = {}
+                for item in chunk_metadata:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        chunk_index = int(item["chunk_index"])
+                        page_number = int(item["page_number"])
+                        content_hash = str(item["content_hash"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if chunk_index >= 0 and page_number >= 1:
+                        metadata_by_index[chunk_index] = {
+                            "page_number": page_number,
+                            "content_hash": content_hash,
+                        }
+                if len(metadata_by_index) == expected_chunk_count:
+                    valid[(document_id, version)] = (expected_chunk_count, metadata_by_index)
     except SQLAlchemyError as exc:
         raise RetrievalDatabaseError("PostgreSQL evidence validation failed") from exc
-    return {pair: count for pair, count in valid.items() if pair in pairs}
+    return {pair: metadata for pair, metadata in valid.items() if pair in pairs}
 
 
 def revalidate_evidence(
@@ -154,14 +176,22 @@ def revalidate_evidence(
     )
     valid: list[Evidence] = []
     for item in items:
-        expected_chunk_count = valid_pairs.get((item.document_id, item.version))
-        if expected_chunk_count is None:
+        manifest_data = valid_pairs.get((item.document_id, item.version))
+        if manifest_data is None:
             continue
+        expected_chunk_count, metadata_by_index = manifest_data
         if item.page_number < 1 or item.chunk_index < 0:
             continue
         if item.chunk_index >= expected_chunk_count:
             continue
         if item.content_hash is not None and item.content_hash != chunk_content_hash(item.text):
+            continue
+        expected_metadata = metadata_by_index.get(item.chunk_index)
+        if expected_metadata is None:
+            continue
+        if expected_metadata["page_number"] != item.page_number:
+            continue
+        if expected_metadata["content_hash"] != chunk_content_hash(item.text):
             continue
         expected_point_id = deterministic_point_id(
             TextChunk(
@@ -253,9 +283,10 @@ def search_evidence(
     evidence: list[Evidence] = []
     for point in points:
         metadata = pair_by_point.get(str(point.id))
-        expected_chunk_count = valid_pairs.get(metadata) if metadata is not None else None
-        if metadata is None or expected_chunk_count is None:
+        manifest_data = valid_pairs.get(metadata) if metadata is not None else None
+        if metadata is None or manifest_data is None:
             continue
+        expected_chunk_count, metadata_by_index = manifest_data
         payload = point.payload or {}
         try:
             if payload.get("tenant_id") != str(tenant_id):
@@ -268,6 +299,13 @@ def search_evidence(
             if page_number < 1 or chunk_index < 0 or chunk_index >= expected_chunk_count:
                 continue
             if payload.get("content_hash") != chunk_content_hash(text):
+                continue
+            expected_metadata = metadata_by_index.get(chunk_index)
+            if expected_metadata is None:
+                continue
+            if expected_metadata["page_number"] != page_number:
+                continue
+            if expected_metadata["content_hash"] != payload["content_hash"]:
                 continue
             expected_point_id = deterministic_point_id(
                 TextChunk(

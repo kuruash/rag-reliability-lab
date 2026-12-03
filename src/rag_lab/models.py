@@ -1,6 +1,7 @@
 import enum
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
@@ -294,6 +295,9 @@ class IndexManifest(TimestampMixin, Base):
     model_revision: Mapped[str] = mapped_column(String(64), nullable=False)
     embedding_dimension: Mapped[int] = mapped_column(Integer, nullable=False)
     distance_metric: Mapped[str] = mapped_column(String(32), nullable=False)
+    chunk_metadata: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
 
     document_version: Mapped[DocumentVersion] = relationship(back_populates="index_manifests")
 

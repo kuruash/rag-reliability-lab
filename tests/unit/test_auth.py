@@ -108,6 +108,24 @@ def test_unsupported_algorithm_and_malformed_token_are_rejected(jwt_material):
         verify_access_token("not.a.jwt", config)
 
 
+def test_unknown_signing_key_id_is_rejected(jwt_material):
+    config, token, private_key = jwt_material
+    unknown_key_token = jwt.encode(
+        {
+            "iss": config.auth_issuer,
+            "aud": config.auth_audience,
+            "sub": "x",
+            "exp": int(time.time()) + 300,
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "unknown-key"},
+    )
+
+    with pytest.raises(AuthenticationFailure, match="unknown"):
+        verify_access_token(unknown_key_token, config)
+
+
 def test_production_rejects_development_identity_mode():
     with pytest.raises(ValueError, match="production requires auth_mode=jwt"):
         Settings(environment="production", auth_mode="development")

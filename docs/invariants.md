@@ -169,6 +169,8 @@ Implementation mechanism:
 - Composite tenant/document foreign keys protect jobs and outbox events.
 - MinIO keys are derived from document identity and validated before reads.
 - Redis event identity is checked against the authoritative outbox and job rows.
+- Indexed chunk page and content-hash metadata is checked against the
+  authoritative PostgreSQL index manifest.
 
 Primary tests:
 
@@ -185,6 +187,10 @@ Tenant-isolation coverage also includes two-tenant upload/index/search/chat
 workflows, cross-tenant document/version/job access, forged Qdrant payloads,
 forged Redis identities, invalid object references, and same-subject mappings
 from different JWT issuers.
+
+The adversarial suite additionally verifies that forged page, chunk, text,
+content-hash, configuration, point-ID, and missing-manifest metadata cannot
+enter authorized retrieval or chat context.
 
 ## INV-07 — Observable and recoverable failures
 

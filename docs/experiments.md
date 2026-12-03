@@ -33,6 +33,9 @@ add environment-controlled failure switches to the application.
 | MinIO cleanup failure | Failing storage adapter after committed tombstone | Cleanup task records retryable failure and succeeds on a later bounded run |
 | Search final validation | Barrier deletes or publishes after initial validation | Stale evidence is removed or a bounded retry selects one current version |
 | Chat final validation | Fake LLM commits deletion/publication before returning | The answer is abstained and no stale citations are returned |
+| Adversarial Qdrant payload | Mutate tenant, identity, page, chunk, text, hash, or configuration metadata | PostgreSQL manifest and point validation reject the candidate |
+| Forged Redis identity | Alter event, job, document, version, or event type fields | Worker durably rejects and acknowledges the poison message |
+| Prompt injection and citation forgery | Synthetic document instructions and fabricated model citations | Context remains untrusted and invalid citations abstain |
 
 Existing focused tests also cover dispatcher claims and retries
 (`tests/integration/test_dispatcher.py`), worker claims and heartbeats
@@ -52,6 +55,9 @@ deletion failures (`tests/integration/test_reconciliation.py`).
 | INV-05 | `test_reconciler_and_retrieval_share_deletion_boundary`; search/chat final-checkpoint race tests |
 | INV-06 | Existing tenant-filter and authorization integration tests |
 | INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable` |
+
+The dedicated adversarial matrix and limitations are maintained in
+`docs/security-testing.md` and exercised by `make security-test`.
 
 These tests verify the reference implementation under the named faults. They
 do not establish exactly-once execution or eliminate external side effects

@@ -158,6 +158,14 @@ def index_chunks(
 
     point_ids = [deterministic_point_id(chunk, config.hash) for chunk in chunks]
     payloads = [_payload(chunk, tenant_id, config) for chunk in chunks]
+    chunk_metadata = [
+        {
+            "chunk_index": chunk.chunk_index,
+            "page_number": chunk.page_number,
+            "content_hash": chunk_content_hash(chunk.text),
+        }
+        for chunk in chunks
+    ]
     try:
         for start in range(0, len(chunks), upsert_batch_size):
             points = [
@@ -197,7 +205,11 @@ def index_chunks(
             raise IndexingError("document version does not exist for the requested tenant")
         if version_record.status == VersionStatus.ACTIVE:
             existing_manifest = session.get(IndexManifest, (document_id, version, config.hash))
-            if existing_manifest is None or existing_manifest.expected_chunk_count != len(chunks):
+            if (
+                existing_manifest is None
+                or existing_manifest.expected_chunk_count != len(chunks)
+                or existing_manifest.chunk_metadata != chunk_metadata
+            ):
                 raise IndexingError("an active version cannot use a different index configuration")
             return existing_manifest
         manifest = IndexManifest(
@@ -210,6 +222,7 @@ def index_chunks(
             model_revision=config.model_revision,
             embedding_dimension=config.embedding_dimension,
             distance_metric=config.distance_metric,
+            chunk_metadata=chunk_metadata,
         )
         session.merge(manifest)
         version_record.status = VersionStatus.INDEXED

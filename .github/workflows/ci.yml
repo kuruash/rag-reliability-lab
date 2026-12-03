@@ -50,6 +50,9 @@ jobs:
       - name: Run complete test suite
         run: make -e test
 
+      - name: Run adversarial security suite
+        run: make -e security-test
+
       - name: Collect service logs on failure
         if: ${{ failure() }}
         run: docker compose logs --no-color

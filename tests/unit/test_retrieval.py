@@ -40,7 +40,20 @@ class FakeSession:
         return False
 
     def execute(self, statement):
-        return [(DOCUMENT_ID, 1, 1)]
+        return [
+            (
+                DOCUMENT_ID,
+                1,
+                1,
+                [
+                    {
+                        "chunk_index": 0,
+                        "page_number": 2,
+                        "content_hash": chunk_content_hash("validated source"),
+                    }
+                ],
+            )
+        ]
 
 
 class FailingSession(FakeSession):
