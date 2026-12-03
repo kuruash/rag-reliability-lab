@@ -84,6 +84,7 @@ class User(TimestampMixin, Base):
 class Document(TimestampMixin, Base):
     __tablename__ = "documents"
     __table_args__ = (
+        UniqueConstraint("id", "tenant_id", name="uq_documents_id_tenant"),
         ForeignKeyConstraint(
             ["id", "desired_version"],
             ["document_versions.document_id", "document_versions.version"],
@@ -167,6 +168,11 @@ class IngestionJob(TimestampMixin, Base):
             ["document_versions.document_id", "document_versions.version"],
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["document_id", "tenant_id"],
+            ["documents.id", "documents.tenant_id"],
+            name="fk_ingestion_jobs_document_tenant",
+        ),
         ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
         UniqueConstraint("document_id", "version", name="uq_ingestion_jobs_document_version"),
         CheckConstraint(
@@ -211,6 +217,11 @@ class OutboxEvent(TimestampMixin, Base):
             ["document_id", "version"],
             ["document_versions.document_id", "document_versions.version"],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "tenant_id"],
+            ["documents.id", "documents.tenant_id"],
+            name="fk_outbox_events_document_tenant",
         ),
         ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
         ForeignKeyConstraint(["job_id"], ["ingestion_jobs.id"], ondelete="CASCADE"),

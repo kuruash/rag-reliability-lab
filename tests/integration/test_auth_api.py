@@ -43,6 +43,38 @@ def test_verified_subject_resolves_to_server_side_tenant_membership(session: Ses
     assert principal.subject == subject
 
 
+def test_same_subject_from_different_issuers_maps_to_distinct_users(session: Session) -> None:
+    subject = f"shared-subject-{uuid.uuid4()}"
+    tenant_a = Tenant(name=f"issuer-a-{uuid.uuid4()}")
+    tenant_b = Tenant(name=f"issuer-b-{uuid.uuid4()}")
+    session.add_all([tenant_a, tenant_b])
+    session.flush()
+    session.add_all(
+        [
+            User(
+                tenant_id=tenant_a.id,
+                email=f"issuer-a-{uuid.uuid4()}@example.invalid",
+                external_issuer="https://issuer-a.example",
+                external_subject=subject,
+            ),
+            User(
+                tenant_id=tenant_b.id,
+                email=f"issuer-b-{uuid.uuid4()}@example.invalid",
+                external_issuer="https://issuer-b.example",
+                external_subject=subject,
+            ),
+        ]
+    )
+    session.commit()
+
+    principal_a = resolve_principal(session, {"iss": "https://issuer-a.example", "sub": subject})
+    principal_b = resolve_principal(session, {"iss": "https://issuer-b.example", "sub": subject})
+
+    assert principal_a.tenant_id == tenant_a.id
+    assert principal_b.tenant_id == tenant_b.id
+    assert principal_a.user_id != principal_b.user_id
+
+
 def test_unmapped_verified_subject_is_denied(session: Session) -> None:
     with pytest.raises(AuthorizationFailure):
         resolve_principal(

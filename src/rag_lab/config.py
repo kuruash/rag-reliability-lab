@@ -8,11 +8,11 @@ class Settings(BaseSettings):
     """Application configuration loaded from environment variables or .env."""
 
     app_name: str = "RAG Reliability Lab"
-    environment: Literal["development", "test", "production"] = "development"
-    auth_mode: Literal["development", "jwt"] = "development"
-    auth_issuer: str | None = None
-    auth_audience: str | None = None
-    auth_jwks_url: str | None = None
+    environment: Literal["development", "test", "production"] = "production"
+    auth_mode: Literal["development", "jwt"] = "jwt"
+    auth_issuer: str = "https://invalid.invalid/"
+    auth_audience: str = "rag-lab-api"
+    auth_jwks_url: str = "https://invalid.invalid/.well-known/jwks.json"
     auth_jwks_cache_seconds: float = 300.0
     auth_timeout_seconds: float = 5.0
     auth_clock_skew_seconds: float = 30.0
@@ -72,8 +72,7 @@ class Settings(BaseSettings):
         if self.environment == "production" and self.auth_mode != "jwt":
             raise ValueError("production requires auth_mode=jwt")
         if self.auth_mode == "jwt" and not all(
-            value and value.strip()
-            for value in (self.auth_issuer, self.auth_audience, self.auth_jwks_url)
+            value.strip() for value in (self.auth_issuer, self.auth_audience, self.auth_jwks_url)
         ):
             raise ValueError("JWT authentication requires issuer, audience, and JWKS URL")
         if self.environment == "production" and not (self.auth_jwks_url or "").startswith(

@@ -131,11 +131,20 @@ class IngestionWorker:
             job = session.scalar(
                 select(IngestionJob).where(IngestionJob.id == event.job_id).with_for_update()
             )
+            outbox_event = session.scalar(
+                select(OutboxEvent).where(OutboxEvent.id == event.event_id).with_for_update()
+            )
             if (
                 job is None
+                or outbox_event is None
                 or job.tenant_id != event.tenant_id
                 or job.document_id != event.document_id
                 or job.version != event.version
+                or outbox_event.job_id != event.job_id
+                or outbox_event.tenant_id != event.tenant_id
+                or outbox_event.document_id != event.document_id
+                or outbox_event.version != event.version
+                or outbox_event.event_type != event.event_type
                 or event.event_type != "document_version_registered"
             ):
                 invalid = True

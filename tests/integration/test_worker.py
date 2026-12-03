@@ -230,6 +230,14 @@ def test_forged_redis_tenant_cannot_authorize_a_job(database_engine, worker_reso
 
     assert report.rejected == 1
     assert redis_client.xpending(config.redis_stream, config.redis_consumer_group)["pending"] == 0
+
+    fields["event_id"] = str(uuid.uuid4())
+    fields["tenant_id"] = str(job.tenant_id)
+    payload["tenant_id"] = str(job.tenant_id)
+    fields["payload"] = json.dumps(payload)
+    redis_client.xadd(config.redis_stream, fields)
+    assert worker.run_once().rejected == 1
+    assert redis_client.xpending(config.redis_stream, config.redis_consumer_group)["pending"] == 0
     with Session(database_engine) as session:
         job = session.get(IngestionJob, job_id)
         rejected = session.get(OutboxEvent, event_id)

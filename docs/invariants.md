@@ -153,6 +153,9 @@ Implementation mechanism:
 - Tenant relationships enforced in PostgreSQL.
 - Tenant filters in Qdrant.
 - Authorization validation before evidence exposure.
+- Composite tenant/document foreign keys protect jobs and outbox events.
+- MinIO keys are derived from document identity and validated before reads.
+- Redis event identity is checked against the authoritative outbox and job rows.
 
 Primary tests:
 
@@ -164,6 +167,11 @@ Primary tests:
 Phase 4 authentication tests additionally cover missing, malformed, expired,
 wrong-issuer, wrong-audience, bad-signature, and unsupported-algorithm tokens,
 as well as server-side subject membership and cross-tenant API responses.
+
+Tenant-isolation coverage also includes two-tenant upload/index/search/chat
+workflows, cross-tenant document/version/job access, forged Qdrant payloads,
+forged Redis identities, invalid object references, and same-subject mappings
+from different JWT issuers.
 
 ## INV-07 — Observable and recoverable failures
 

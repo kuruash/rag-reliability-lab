@@ -233,6 +233,13 @@ authentication at configuration validation time. Workers do not receive user
 tokens; they validate tenant and job identity against PostgreSQL after reading
 Redis messages.
 
+Tenant isolation is defense in depth: API principals select the tenant, jobs and
+outbox events are constrained to their document tenant, source object keys are
+derived from document/version identity, Qdrant searches are tenant-filtered
+and PostgreSQL-validated, and workers verify Redis events against PostgreSQL.
+The default settings are fail-closed (`production`/JWT); local development must
+explicitly copy the development values from `.env.example`.
+
 An authenticated request example is:
 
 ```bash

@@ -75,6 +75,11 @@ class StoredDocumentVersion:
     job_id: uuid.UUID
 
 
+def document_version_object_key(document_id: uuid.UUID, version: int) -> str:
+    """Return the only object-key shape accepted for a document version."""
+    return f"documents/{document_id}/versions/{version}/source.pdf"
+
+
 def _register_ingestion_job(
     session: Session,
     *,
@@ -177,7 +182,7 @@ def store_document_upload(
 
     document_id = uuid.uuid4()
     version = 1
-    object_key = f"documents/{document_id}/versions/{version}/source.pdf"
+    object_key = document_version_object_key(document_id, version)
     checksum = hashlib.sha256(content).hexdigest()
     bucket = config.minio_bucket
 
@@ -278,7 +283,7 @@ def store_document_replacement(
                 )
             )
             version = max(document.desired_version, latest_version or 0) + 1
-            object_key = f"documents/{document_id}/versions/{version}/source.pdf"
+            object_key = document_version_object_key(document_id, version)
             storage_attempted = True
             ensure_minio_bucket(object_storage, bucket)
             object_storage.put_object(
