@@ -12,6 +12,15 @@ describe("ApiClient", () => {
     expect(await new Response(request?.body).json()).toEqual({ query: "retention", top_k: 3 });
   });
 
+  it("rejects malformed search and chat response shapes", async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ evidence: [{ text: "missing fields" }], reason: null }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ answer: "answer", citations: [], status: "unknown", reason: null }), { status: 200 }));
+    const client = new ApiClient({ fetchImpl });
+    await expect(client.search({ query: "query" })).rejects.toMatchObject({ message: "Invalid search response", status: 0 });
+    await expect(client.chat({ question: "question" })).rejects.toMatchObject({ message: "Invalid chat response", status: 0 });
+  });
+
   it("does not add authorization to the public health endpoint", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
     const client = new ApiClient({ accessTokenProvider: () => "should-not-be-used", fetchImpl });

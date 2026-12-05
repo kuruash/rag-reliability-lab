@@ -38,6 +38,53 @@ export interface UploadOptions {
 
 const defaultTokenProvider: AccessTokenProvider = () => null;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function parseSearchResponse(value: unknown): SearchResponse {
+  if (!isRecord(value) || !Array.isArray(value.evidence) || !isNullableString(value.reason)) {
+    throw new ApiError("Invalid search response", 0);
+  }
+  const evidence = value.evidence;
+  if (!evidence.every((item) => (
+    isRecord(item)
+    && typeof item.document_id === "string"
+    && Number.isInteger(item.version)
+    && Number.isInteger(item.page_number)
+    && Number.isInteger(item.chunk_index)
+    && typeof item.text === "string"
+    && typeof item.score === "number"
+    && Number.isFinite(item.score)
+  ))) {
+    throw new ApiError("Invalid search response", 0);
+  }
+  return value as unknown as SearchResponse;
+}
+
+function parseChatResponse(value: unknown): ChatResponse {
+  if (!isRecord(value) || typeof value.answer !== "string" || !Array.isArray(value.citations)
+    || !isNullableString(value.reason)
+    || !["grounded", "insufficient_evidence", "abstained"].includes(String(value.status))) {
+    throw new ApiError("Invalid chat response", 0);
+  }
+  if (!value.citations.every((citation) => (
+    isRecord(citation)
+    && typeof citation.citation_id === "string"
+    && typeof citation.document_id === "string"
+    && Number.isInteger(citation.version)
+    && Number.isInteger(citation.page_number)
+    && Number.isInteger(citation.chunk_index)
+  ))) {
+    throw new ApiError("Invalid chat response", 0);
+  }
+  return value as unknown as ChatResponse;
+}
+
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly accessTokenProvider: AccessTokenProvider;
@@ -108,18 +155,22 @@ export class ApiClient {
     return this.request<JobResponse>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal });
   }
 
-  search(payload: SearchRequest): Promise<SearchResponse> {
-    return this.request<SearchResponse>("/api/v1/search", {
+  async search(payload: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
+    const response = await this.request<unknown>("/api/v1/search", {
       method: "POST",
       json: payload,
+      signal,
     });
+    return parseSearchResponse(response);
   }
 
-  chat(payload: ChatRequest): Promise<ChatResponse> {
-    return this.request<ChatResponse>("/api/v1/chat", {
+  async chat(payload: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
+    const response = await this.request<unknown>("/api/v1/chat", {
       method: "POST",
       json: payload,
+      signal,
     });
+    return parseChatResponse(response);
   }
 
   async deleteDocument(documentId: string): Promise<void> {
