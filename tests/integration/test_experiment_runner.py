@@ -12,7 +12,7 @@ from rag_lab.experiments.runner import ExperimentEnvironment, ExperimentRunner
 pytestmark = pytest.mark.integration
 
 
-def test_f002_duplicate_delivery_verifies_inv03(database_engine) -> None:
+def test_f002_repeated_duplicate_delivery_is_reproducible(database_engine) -> None:
     test_database_url = str(database_engine.url)
     config = Settings(
         _env_file=None,
@@ -43,22 +43,34 @@ def test_f002_duplicate_delivery_verifies_inv03(database_engine) -> None:
         persistence=persistence,
         environment=environment,
         executors={"F-002": executor},
-    ).run_once(
+    ).run_repeated(
         scenario_id="F-002",
-        seed=42,
+        base_seed=42,
         configuration={"document_text": "duplicate delivery experiment"},
+        repetitions=2,
         dependency_metadata={"embedding_provider": "phase5-local-deterministic"},
     )
 
-    assert result.run.status == "completed"
-    assert result.scenario.passed is True
-    observations = persistence.list_observations(result.run.id)
-    assert len(observations) == 3
-    duplicate = observations[0]
-    assert duplicate.metric_name == "duplicate_delivery"
-    assert duplicate.detail["delivery_count"] == 2
-    assert duplicate.detail["same_event"] is True
-    invariant = observations[2]
-    assert invariant.metric_value is True
-    assert invariant.detail["job_status"] == "completed"
-    assert invariant.detail["job_attempts"] == 1
+    assert result.stopped_early is False
+    assert len(result.results) == 2
+    assert len({trial.run.id for trial in result.results}) == 2
+    assert len({trial.run.seed for trial in result.results}) == 2
+    for trial in result.results:
+        assert trial.run.status == "completed"
+        assert trial.run.base_seed == 42
+        assert trial.run.git_commit is not None
+        assert trial.run.configuration_hash == result.results[0].run.configuration_hash
+        assert trial.run.dependency_metadata["experiment_runner"]["seed_derivation"] == "sha256-v1"
+        assert trial.run.dependency_metadata["experiment_runner"]["scenario_id"] == "F-002"
+        assert trial.run.dependency_metadata["experiment_runner"]["scenario_version"] == 1
+        assert trial.scenario.passed is True
+        observations = persistence.list_observations(trial.run.id)
+        assert len(observations) == 3
+        duplicate = observations[0]
+        assert duplicate.metric_name == "duplicate_delivery"
+        assert duplicate.detail["delivery_count"] == 2
+        assert duplicate.detail["same_event"] is True
+        invariant = observations[2]
+        assert invariant.metric_value is True
+        assert invariant.detail["job_status"] == "completed"
+        assert invariant.detail["job_attempts"] == 1
