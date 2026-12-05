@@ -17,6 +17,16 @@ from rag_lab.experiments.registry import (
     get_scenario,
     list_scenarios,
 )
+from rag_lab.experiments.runner import (
+    ExperimentContext,
+    ExperimentEnvironment,
+    ExperimentEnvironmentError,
+    ExperimentRunner,
+    ExperimentRunResult,
+    ObservationDraft,
+    ScenarioExecutor,
+    ScenarioResult,
+)
 from rag_lab.experiments.types import (
     DeterminismMetadata,
     ExpectedOutcome,
@@ -28,9 +38,14 @@ __all__ = [
     "DEFAULT_SCENARIO_REGISTRY",
     "DeterminismMetadata",
     "ExperimentNotFoundError",
+    "ExperimentContext",
+    "ExperimentEnvironment",
+    "ExperimentEnvironmentError",
     "ExperimentPersistence",
     "ExperimentPersistenceError",
     "ExperimentScenarioError",
+    "ExperimentRunResult",
+    "ExperimentRunner",
     "ExpectedOutcome",
     "InvariantMapping",
     "InvalidExperimentTransitionError",
@@ -42,4 +57,7 @@ __all__ = [
     "list_scenarios",
     "configuration_hash",
     "normalize_json",
+    "ObservationDraft",
+    "ScenarioExecutor",
+    "ScenarioResult",
 ]
