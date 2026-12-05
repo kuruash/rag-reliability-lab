@@ -1,6 +1,6 @@
-# RAG Reliability Lab web foundation
+# RAG Reliability Lab web application
 
-This is the Phase 6, Milestone 2 React + TypeScript frontend. It extends the Milestone 1 shell and typed API client with usable document upload, ingestion tracking, known-ID lookup, version history, replacement, and deletion workflows. Search and chat remain shell-level interactions for a later milestone.
+This is the Phase 6 React + TypeScript frontend. It provides document workflows from Milestone 2 plus semantic search and grounded chat from Milestone 3.
 
 ## Development
 
@@ -46,6 +46,12 @@ Protected routes use the backend's shared authentication dependency. In local de
 Authentication is an injectable `AccessTokenProvider` function. The application currently uses the default provider, which returns no token; an embedding application can construct `ApiClient` with an async provider that obtains a token through its own session mechanism. Tokens are kept out of localStorage and are never hardcoded.
 
 The backend returns HTTP 202 for upload and replacement because indexing is not assumed to be immediate. The Documents workflow displays the returned identifiers and polls job status. Search and chat responses are rendered only from the response contracts, including insufficient-evidence and abstained statuses.
+
+Search sends `{ query, top_k? }` to `POST /api/v1/search` and renders the returned evidence text with its document ID, version, page, chunk, and actual relevance score. Empty results use the backend's optional `reason` without fabricating evidence.
+
+Chat sends `{ question, top_k? }` to `POST /api/v1/chat`. Grounded answers render separately from citation metadata. Citation links identify the returned citation ID and document/version/page/chunk; the chat contract does not return source text, so the frontend does not invent or duplicate it. `insufficient_evidence` and `abstained` responses are shown as non-grounded outcomes. The special `evidence_changed_during_generation` reason is explained as an abstention and does not display citations.
+
+Search and chat requests use an `AbortController`, cancel controls, and request sequence guards. A new submission aborts the previous request, unmounting aborts the active request, and late responses cannot replace a newer result. API errors are displayed as returned by the typed client without exposing access tokens.
 
 Milestone 2 adds a Documents workflow that validates PDF MIME type, the `%PDF-` signature, and the backend's 10 MiB limit before upload. Upload and replacement use XMLHttpRequest when a progress callback is requested so the UI can show progress; the typed client retains its fetch path for callers that do not request progress. Ingestion status polls with one abortable loop, bounded exponential intervals, and terminal handling for `completed`, `failed`, and `canceled`. Unmounting aborts the current request and clears the pending timer.
 
