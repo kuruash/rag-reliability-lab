@@ -1,3 +1,4 @@
+import os
 import uuid
 
 import pytest
@@ -17,13 +18,16 @@ def test_f002_duplicate_delivery_verifies_inv03(database_engine) -> None:
         _env_file=None,
         environment="test",
         database_url=test_database_url,
-        minio_endpoint="http://localhost:9000",
-        minio_root_user="rag_lab_minio",
-        minio_root_password="rag_lab_minio_dev",
-        redis_url="redis://localhost:6379/0",
-        qdrant_url="http://localhost:6333",
+        minio_endpoint=os.getenv("RAG_LAB_MINIO_ENDPOINT", "http://localhost:9000"),
+        minio_root_user=os.getenv("RAG_LAB_MINIO_ROOT_USER", "rag_lab_minio"),
+        minio_root_password=os.getenv("RAG_LAB_MINIO_ROOT_PASSWORD", "rag_lab_minio_dev"),
+        redis_url=os.getenv("RAG_LAB_REDIS_URL", "redis://localhost:6379/0"),
+        qdrant_url=os.getenv("RAG_LAB_QDRANT_URL", "http://localhost:6333"),
     )
-    normal_database_url = "postgresql+psycopg://rag_lab:rag_lab_dev@localhost:55433/rag_lab"
+    normal_database_url = os.getenv(
+        "RAG_LAB_DATABASE_URL",
+        "postgresql+psycopg://rag_lab:rag_lab_dev@localhost:55433/rag_lab",
+    )
     environment = ExperimentEnvironment(
         settings=config,
         normal_database_url=normal_database_url,
