@@ -145,6 +145,37 @@ counts remain observations of the application job. `fail_fast=True` stops after
 the first failed trial; `fail_fast=False` preserves the failed run and continues
 with later trials. No automatic retry or aggregate metric is introduced.
 
+## Phase 5 reliability metrics
+
+Milestone 5 derives metrics from persisted runs and observations without
+rerunning experiments or writing aggregate rows. Raw observations are
+classified as `injected_fault`, `system_outcome`, `invariant_assertion`,
+`recovery_outcome`, `recovery_latency`, or `environment_setup_failure`.
+Classification uses an explicit observation detail category when present, then
+the stable metric-name conventions used by the experiment adapters.
+
+`ExperimentMetrics.extract_run(run_id)` returns typed per-run metrics.
+`ExperimentMetrics.aggregate(run_ids)` first requires one scenario ID, scenario
+version, and configuration hash, then orders the runs by run UUID for stable
+aggregation. Invariant pass rates use `pass_count / (pass_count + fail_count)`;
+unevaluated assertions are reported separately and never enter that denominator.
+Scenario completion and execution-failure rates use all selected runs as their
+denominator. Environment/setup failures are counted separately and excluded
+from the product execution-failure count. Recovery success uses only explicit
+boolean recovery outcomes as its denominator; missing recovery measurements
+produce `None` rather than zero.
+
+Recovery latency is accepted only from explicit `recovery_latency` observations,
+in milliseconds, whose detail explicitly marks the measurement clock as
+monotonic (`clock` or `measurement_clock` set to `monotonic`, or
+`monotonic: true`). The metrics layer does not subtract unrelated wall-clock
+timestamps. Unmarked, negative, non-finite, and boolean values are unavailable.
+Latency summaries are deterministically sorted and include minimum, median, and
+maximum; p95 is unavailable for fewer than two samples. Empty samples and rates
+without an eligible denominator are represented by `None`. F-002 currently emits
+no recovery outcome or latency observations, so those metrics remain explicitly
+unavailable for F-002.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
