@@ -15,6 +15,42 @@ The test-only helpers in `tests/reliability_support.py` inject failures by
 wrapping real clients or delegating to the production coordinator. They do not
 add environment-controlled failure switches to the application.
 
+## Phase 5 scenario registry
+
+Phase 5 begins with an immutable scenario registry. The registry describes the
+controlled experiment contract without executing scenarios, changing production
+runtime behavior, or persisting experiment runs.
+
+The built-in registry contains F-001 through F-006, matching the failure
+scenarios below. Each `ScenarioSpec` includes:
+
+- a stable scenario ID and version;
+- description and objective;
+- mappings to one or more reliability invariants;
+- expected observable outcomes;
+- required infrastructure services; and
+- deterministic-execution metadata, including whether a seed and fixed
+  schedule are required.
+
+The registry is available from `rag_lab.experiments`:
+
+```python
+from rag_lab.experiments import get_scenario, list_scenarios
+
+scenario = get_scenario("F-003")
+all_scenarios = list_scenarios()
+```
+
+`list_scenarios()` returns the six specifications in stable scenario-ID order.
+`get_scenario()` raises `UnknownScenarioError` for an unregistered ID. Scenario
+specifications and their nested metadata are immutable tuples and frozen data
+objects, so callers cannot mutate the registered definitions accidentally.
+Registry construction rejects duplicate IDs, unknown invariant IDs, duplicate
+infrastructure requirements, and malformed metadata.
+
+This milestone defines metadata only. Scenario execution, repetition, database
+persistence, metrics, and report generation remain later Phase 5 milestones.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
