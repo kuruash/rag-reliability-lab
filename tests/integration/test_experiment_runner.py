@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from rag_lab.config import Settings
 from rag_lab.experiments.f002 import F002DuplicateDeliveryExecutor
+from rag_lab.experiments.metrics import ExperimentMetrics
 from rag_lab.experiments.persistence import ExperimentPersistence
 from rag_lab.experiments.runner import ExperimentEnvironment, ExperimentRunner
 
@@ -74,3 +75,11 @@ def test_f002_repeated_duplicate_delivery_is_reproducible(database_engine) -> No
         assert invariant.metric_value is True
         assert invariant.detail["job_status"] == "completed"
         assert invariant.detail["job_attempts"] == 1
+
+    aggregate = ExperimentMetrics(persistence).aggregate([trial.run.id for trial in result.results])
+    assert aggregate.run_count == 2
+    assert aggregate.scenario_completion_rate == 1.0
+    assert aggregate.experiment_execution_failure_rate == 0.0
+    assert aggregate.invariant_metrics["INV-03"].pass_rate == 1.0
+    assert aggregate.recovery_success_rate is None
+    assert aggregate.recovery_latency.sample_count == 0
