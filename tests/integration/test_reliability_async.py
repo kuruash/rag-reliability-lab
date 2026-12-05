@@ -303,6 +303,7 @@ def test_partial_worker_indexing_recovers_without_activation(async_resources, da
         assert document is not None and document.active_version is None
         job.next_attempt_at = datetime.now(UTC)
         session.commit()
+    wait_for_pending_idle(redis_client, config.redis_stream, config.redis_consumer_group, 50)
     assert make_worker(factory, config, object_storage, qdrant).run_once().completed == 1
     with Session(database_engine) as session:
         version = session.get(DocumentVersion, (document_id, 1))
