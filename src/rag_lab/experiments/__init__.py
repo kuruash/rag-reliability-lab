@@ -1,5 +1,14 @@
 """Phase 5 reliability experiment contracts and scenario registry."""
 
+from rag_lab.experiments.persistence import (
+    ExperimentNotFoundError,
+    ExperimentPersistence,
+    ExperimentPersistenceError,
+    ExperimentScenarioError,
+    InvalidExperimentTransitionError,
+    configuration_hash,
+    normalize_json,
+)
 from rag_lab.experiments.registry import (
     DEFAULT_SCENARIO_REGISTRY,
     ScenarioRegistry,
@@ -18,12 +27,19 @@ from rag_lab.experiments.types import (
 __all__ = [
     "DEFAULT_SCENARIO_REGISTRY",
     "DeterminismMetadata",
+    "ExperimentNotFoundError",
+    "ExperimentPersistence",
+    "ExperimentPersistenceError",
+    "ExperimentScenarioError",
     "ExpectedOutcome",
     "InvariantMapping",
+    "InvalidExperimentTransitionError",
     "ScenarioRegistry",
     "ScenarioRegistryError",
     "ScenarioSpec",
     "UnknownScenarioError",
     "get_scenario",
     "list_scenarios",
+    "configuration_hash",
+    "normalize_json",
 ]

@@ -51,6 +51,45 @@ infrastructure requirements, and malformed metadata.
 This milestone defines metadata only. Scenario execution, repetition, database
 persistence, metrics, and report generation remain later Phase 5 milestones.
 
+## Phase 5 experiment persistence
+
+Milestone 2 persists experiment metadata independently from document lifecycle
+records. The `experiment_runs` table stores one row per planned or executed
+run, including the scenario ID and version, nonnegative seed, repetition index,
+status, canonical configuration and SHA-256 configuration hash, dataset and
+dependency metadata, Git commit and dirty-tree state, lifecycle timestamps, and
+an error summary.
+
+The `experiment_observations` table stores raw observations linked to a run.
+Each observation has a UUID, metric name, JSONB metric value, optional
+invariant ID, execution phase, timestamp, and structured JSONB detail. The
+repository returns observations in deterministic `(observed_at, id)` order.
+Observations are separate durable rows, so observations recorded before a
+scenario failure remain available after the run becomes `failed` or `aborted`.
+
+Run statuses and transitions are:
+
+```text
+planned -> running -> completed
+planned -> failed
+planned -> aborted
+running -> failed
+running -> aborted
+```
+
+Terminal statuses cannot transition further. The repository validates the
+scenario ID and registered scenario version before insertion, normalizes JSON
+objects recursively, and computes the configuration hash from canonical JSON.
+PostgreSQL check constraints validate field formats and ranges, while a
+database trigger rejects invalid status transitions even when a caller bypasses
+the repository.
+
+`ExperimentPersistence` is an internal repository API only. It does not expose
+HTTP endpoints or execute scenarios. Migration `0012_experiment_persistence`
+creates both tables, their indexes, and the status-transition trigger. The
+experiment records belong in the isolated experiment/test database during this
+milestone; no production RAG tables or runtime lifecycle code are changed.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
