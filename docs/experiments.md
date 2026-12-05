@@ -90,6 +90,30 @@ creates both tables, their indexes, and the status-transition trigger. The
 experiment records belong in the isolated experiment/test database during this
 milestone; no production RAG tables or runtime lifecycle code are changed.
 
+## Phase 5 single-scenario runner
+
+Milestone 3 adds an internal `ExperimentRunner.run_once()` API and the F-002
+duplicate-delivery executor. Execution requires `environment=test` and a
+database identity different from the normal development database. The runner
+derives run-scoped MinIO bucket, Qdrant collection, Redis stream, and consumer
+group identifiers from the persisted run UUID. Experiment resources are never
+the normal application resources.
+
+F-002 creates a run-scoped PDF and ingestion job with the existing document,
+Redis Streams publisher, worker, coordinator, and Qdrant components. It
+publishes only that exact durable outbox event, processes it, republishes the
+same event as a controlled duplicate, and processes it again. This avoids
+pulling unrelated pending outbox rows from the shared isolated database into
+the run stream. Embeddings use a local fixed provider; no paid LLM or embedding
+service is contacted. The executor records the duplicate delivery, logical
+point count, and INV-03 result, then releases its external resources even when
+execution fails. Cleanup failures are returned to the runner, recorded in the
+experiment run, and cause a failed run.
+
+The runner does not expose HTTP endpoints, add repetition or aggregate metrics,
+or alter normal ingestion, worker, retrieval, publication, authentication, or
+configuration behavior.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
