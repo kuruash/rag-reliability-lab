@@ -39,6 +39,7 @@ defense-in-depth checks, not authorization authorities.
 | SEC-012 | Deleted, canceled, terminal, stale, or duplicate worker events | Worker deletion, duplicate, lease, and publication tests | No unauthorized ingestion or publication occurs; acknowledgment follows existing durable rejection policy | Physical Qdrant/MinIO cleanup is asynchronous |
 | SEC-013 | Cross-tenant object and reconciliation references | `test_invalid_cross_document_object_reference_is_rejected`; reconciliation tenant-metadata tests | Source reads and point deletion require authoritative tenant/document/version matches | Storage-provider administrator access is outside the service boundary |
 | SEC-014 | Concurrent deletion/publication/retrieval | Search/chat final-checkpoint tests and reliability suite | Stale evidence is removed or chat abstains; stale publication is fenced | A commit after final validation can race response delivery |
+| SEC-015 | Tenant-scoped document discovery and cursor tampering | Document discovery API tests and `test_two_tenant_workflow_is_isolated` | Listing filters only the trusted principal tenant, excludes tombstones, bounds page size, and rejects malformed cursors | Keyset pagination does not provide a snapshot across concurrent writes |
 
 ## Citation and grounding claims
 

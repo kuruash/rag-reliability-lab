@@ -1,5 +1,6 @@
 import hashlib
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -295,3 +296,143 @@ def test_job_status_is_tenant_scoped(upload_client, session):
     session.commit()
 
     assert client.get(f"/api/v1/jobs/{other_job_id}").status_code == 404
+
+
+def _add_listed_document(
+    session: Session,
+    *,
+    document_id: uuid.UUID,
+    name: str,
+    created_at: datetime,
+    deleted: bool = False,
+    desired_version: int = 1,
+    active_version: int | None = None,
+    job_status: JobStatus = JobStatus.PENDING,
+) -> uuid.UUID:
+    document = Document(
+        id=document_id,
+        tenant_id=DEV_TENANT_ID,
+        name=name,
+        desired_version=desired_version,
+        active_version=active_version,
+        deleted_at=created_at if deleted else None,
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    document.versions.append(
+        DocumentVersion(
+            version=1,
+            object_key=f"documents/{document_id}/versions/1/source.pdf",
+            sha256="1" * 64,
+            status=VersionStatus.ACTIVE if active_version == 1 else VersionStatus.SUPERSEDED,
+        )
+    )
+    if desired_version == 2:
+        document.versions.append(
+            DocumentVersion(
+                version=2,
+                object_key=f"documents/{document_id}/versions/2/source.pdf",
+                sha256="2" * 64,
+                status=VersionStatus.PROCESSING,
+            )
+        )
+        document.versions[-1].created_at = created_at
+        document.versions[-1].updated_at = created_at
+        session.add(
+            IngestionJob(
+                tenant_id=DEV_TENANT_ID,
+                document_id=document_id,
+                version=2,
+                status=job_status,
+            )
+        )
+    session.add(document)
+    return document_id
+
+
+def test_document_listing_returns_safe_metadata_and_desired_job_status(upload_client, session):
+    client, _ = upload_client
+    now = datetime.now(UTC)
+    document_id = _add_listed_document(
+        session,
+        document_id=uuid.uuid4(),
+        name=f"listed-{uuid.uuid4()}.pdf",
+        created_at=now,
+        desired_version=2,
+        active_version=1,
+        job_status=JobStatus.PROCESSING,
+    )
+    deleted_id = _add_listed_document(
+        session,
+        document_id=uuid.uuid4(),
+        name=f"deleted-{uuid.uuid4()}.pdf",
+        created_at=now + timedelta(seconds=1),
+        deleted=True,
+    )
+    session.commit()
+
+    response = client.get("/api/v1/documents?limit=100")
+
+    assert response.status_code == 200
+    payload = response.json()
+    listed = next(item for item in payload["items"] if item["document_id"] == str(document_id))
+    listed_name = listed["name"]
+    listed_created_at = listed["created_at"]
+    listed_updated_at = listed["updated_at"]
+    listed_job_id = listed["job_id"]
+    assert listed == {
+        "document_id": str(document_id),
+        "name": listed_name,
+        "desired_version": 2,
+        "active_version": 1,
+        "update_status": "update_pending",
+        "indexing_status": "processing",
+        "job_id": listed_job_id,
+        "created_at": listed_created_at,
+        "updated_at": listed_updated_at,
+    }
+    assert deleted_id not in {item["document_id"] for item in payload["items"]}
+    assert all("object_key" not in item and "sha256" not in item for item in payload["items"])
+
+
+def test_document_listing_uses_bounded_keyset_pagination(upload_client, session):
+    client, _ = upload_client
+    base_time = datetime.now(UTC)
+    document_ids = {
+        _add_listed_document(
+            session,
+            document_id=uuid.uuid4(),
+            name=f"page-{index}-{uuid.uuid4()}.pdf",
+            created_at=base_time + timedelta(seconds=index),
+        )
+        for index in range(3)
+    }
+    session.commit()
+
+    found: list[uuid.UUID] = []
+    cursor = None
+    for _ in range(10):
+        query = "/api/v1/documents?limit=1"
+        if cursor is not None:
+            query += f"&cursor={cursor}"
+        response = client.get(query)
+        assert response.status_code == 200
+        page = response.json()
+        page_ids = [uuid.UUID(item["document_id"]) for item in page["items"]]
+        found.extend(document_id for document_id in page_ids if document_id in document_ids)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert set(found) == document_ids
+    assert len(found) == len(set(found))
+
+
+def test_document_listing_rejects_invalid_limit_and_cursor(upload_client):
+    client, _ = upload_client
+
+    assert client.get("/api/v1/documents?limit=0").status_code == 422
+    assert client.get("/api/v1/documents?limit=101").status_code == 422
+    invalid_cursor = client.get("/api/v1/documents?cursor=not-a-cursor")
+    assert invalid_cursor.status_code == 422
+    assert invalid_cursor.json()["detail"] == "invalid document cursor"
