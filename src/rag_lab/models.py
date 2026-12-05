@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -49,6 +51,14 @@ class CleanupStatus(enum.StrEnum):
     RETRY_PENDING = "retry_pending"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class ExperimentRunStatus(enum.StrEnum):
+    PLANNED = "planned"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    ABORTED = "aborted"
 
 
 class TimestampMixin:
@@ -344,3 +354,94 @@ class DocumentCleanupTask(TimestampMixin, Base):
     failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExperimentRun(TimestampMixin, Base):
+    """Durable metadata for one controlled reliability experiment run."""
+
+    __tablename__ = "experiment_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "scenario_id ~ '^F-[0-9]{3}$'",
+            name="ck_experiment_runs_scenario_id_format",
+        ),
+        CheckConstraint(
+            "scenario_version >= 1",
+            name="ck_experiment_runs_scenario_version_positive",
+        ),
+        CheckConstraint("seed >= 0", name="ck_experiment_runs_seed_nonnegative"),
+        CheckConstraint(
+            "repetition_index >= 0",
+            name="ck_experiment_runs_repetition_nonnegative",
+        ),
+        CheckConstraint(
+            "status IN ('planned', 'running', 'completed', 'failed', 'aborted')",
+            name="ck_experiment_runs_status",
+        ),
+        CheckConstraint(
+            "completed_at IS NULL OR status IN ('completed', 'failed', 'aborted')",
+            name="ck_experiment_runs_completed_timestamp",
+        ),
+        Index("ix_experiment_runs_scenario_created", "scenario_id", "created_at"),
+        Index("ix_experiment_runs_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    scenario_id: Mapped[str] = mapped_column(String(5), nullable=False)
+    scenario_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    seed: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    repetition_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[ExperimentRunStatus] = mapped_column(
+        String(32), nullable=False, default=ExperimentRunStatus.PLANNED
+    )
+    configuration: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    configuration_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    dataset_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    dependency_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    git_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    git_dirty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    observations: Mapped[list["ExperimentObservation"]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by="ExperimentObservation.observed_at, ExperimentObservation.id",
+    )
+
+
+class ExperimentObservation(TimestampMixin, Base):
+    """One raw metric or invariant observation belonging to an experiment run."""
+
+    __tablename__ = "experiment_observations"
+    __table_args__ = (
+        ForeignKeyConstraint(["run_id"], ["experiment_runs.id"], ondelete="CASCADE"),
+        CheckConstraint(
+            "length(btrim(metric_name)) > 0",
+            name="ck_experiment_observations_metric_name",
+        ),
+        CheckConstraint(
+            "invariant_id IS NULL OR invariant_id ~ '^INV-[0-9]{2}$'",
+            name="ck_experiment_observations_invariant_id_format",
+        ),
+        CheckConstraint(
+            "length(btrim(execution_phase)) > 0",
+            name="ck_experiment_observations_execution_phase",
+        ),
+        Index("ix_experiment_observations_run_observed", "run_id", "observed_at", "id"),
+        Index("ix_experiment_observations_invariant", "invariant_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    metric_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    metric_value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    invariant_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    execution_phase: Mapped[str] = mapped_column(String(64), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    detail: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+    run: Mapped[ExperimentRun] = relationship(back_populates="observations")
