@@ -1,6 +1,6 @@
 # RAG Reliability Lab web foundation
 
-This is the Phase 6, Milestone 1 React + TypeScript frontend foundation. It provides a small application shell, typed API client, and minimal lookup/search/chat interactions. Full document management and chat experiences are intentionally deferred.
+This is the Phase 6, Milestone 2 React + TypeScript frontend. It extends the Milestone 1 shell and typed API client with usable document upload, ingestion tracking, known-ID lookup, version history, replacement, and deletion workflows. Search and chat remain shell-level interactions for a later milestone.
 
 ## Development
 
@@ -45,4 +45,8 @@ Protected routes use the backend's shared authentication dependency. In local de
 
 Authentication is an injectable `AccessTokenProvider` function. The application currently uses the default provider, which returns no token; an embedding application can construct `ApiClient` with an async provider that obtains a token through its own session mechanism. Tokens are kept out of localStorage and are never hardcoded.
 
-The backend returns HTTP 202 for upload and replacement because indexing is not assumed to be immediate. Job polling is supported by the client but a dedicated polling UI is deferred. Search and chat responses are rendered only from the response contracts, including insufficient-evidence and abstained statuses.
+The backend returns HTTP 202 for upload and replacement because indexing is not assumed to be immediate. The Documents workflow displays the returned identifiers and polls job status. Search and chat responses are rendered only from the response contracts, including insufficient-evidence and abstained statuses.
+
+Milestone 2 adds a Documents workflow that validates PDF MIME type, the `%PDF-` signature, and the backend's 10 MiB limit before upload. Upload and replacement use XMLHttpRequest when a progress callback is requested so the UI can show progress; the typed client retains its fetch path for callers that do not request progress. Ingestion status polls with one abortable loop, bounded exponential intervals, and terminal handling for `completed`, `failed`, and `canceled`. Unmounting aborts the current request and clears the pending timer.
+
+The interface continues to require a known document UUID because the backend does not expose a document-list route. Deletion uses an in-page keyboard-accessible confirmation step and treats the backend's `204 No Content` response as success. A successful deletion immediately clears the detail view; authoritative physical cleanup remains asynchronous on the backend.

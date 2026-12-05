@@ -23,4 +23,10 @@ describe("ApiClient", () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ detail: "document not found" }), { status: 404 }));
     await expect(new ApiClient({ fetchImpl }).getDocument("missing")).rejects.toMatchObject({ status: 404, message: "document not found" });
   });
+
+  it("accepts the document deletion 204 response without parsing JSON", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(new ApiClient({ fetchImpl }).deleteDocument("document-1")).resolves.toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledWith("/api/v1/documents/document-1", expect.objectContaining({ method: "DELETE" }));
+  });
 });
