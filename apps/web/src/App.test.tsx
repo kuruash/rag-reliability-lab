@@ -9,7 +9,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Document workspace" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Primary navigation" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Documents" })).toBeInTheDocument();
-    expect(screen.getByText("Enter a document ID to inspect its lifecycle status.")).toBeInTheDocument();
+    expect(screen.getByText("Enter a document ID to inspect status, versions, or actions.")).toBeInTheDocument();
   });
 
   it("navigates between the shell sections", async () => {
