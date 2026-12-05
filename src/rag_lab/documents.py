@@ -1,12 +1,16 @@
+import base64
+import binascii
 import hashlib
+import json
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Final
 
 from botocore.client import BaseClient
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -79,6 +83,143 @@ class StoredDocumentVersion:
     desired_version: int
     active_version: int | None
     job_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class DocumentListingCursor:
+    created_at: datetime
+    document_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class ListedDocument:
+    document_id: uuid.UUID
+    name: str
+    desired_version: int
+    active_version: int | None
+    update_status: str
+    indexing_status: JobStatus | None
+    job_id: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class InvalidDocumentCursor(ValueError):
+    """Raised when a document-list cursor is malformed or invalid."""
+
+
+_DOCUMENT_CURSOR_VERSION = 1
+_MAX_DOCUMENT_CURSOR_LENGTH = 512
+
+
+def encode_document_cursor(*, created_at: datetime, document_id: uuid.UUID) -> str:
+    if created_at.tzinfo is None or created_at.utcoffset() is None:
+        raise ValueError("document cursor timestamp must include a timezone")
+    payload = {
+        "created_at": created_at.isoformat(),
+        "document_id": str(document_id),
+        "version": _DOCUMENT_CURSOR_VERSION,
+    }
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    return encoded.rstrip(b"=").decode("ascii")
+
+
+def decode_document_cursor(value: str) -> DocumentListingCursor:
+    if not value or len(value) > _MAX_DOCUMENT_CURSOR_LENGTH:
+        raise InvalidDocumentCursor("invalid document cursor")
+    try:
+        padding = "=" * (-len(value) % 4)
+        payload = json.loads(base64.b64decode(value + padding, altchars=b"-_", validate=True))
+        if not isinstance(payload, dict) or set(payload) != {
+            "created_at",
+            "document_id",
+            "version",
+        }:
+            raise InvalidDocumentCursor("invalid document cursor")
+        if payload["version"] != _DOCUMENT_CURSOR_VERSION:
+            raise InvalidDocumentCursor("invalid document cursor")
+        created_at = datetime.fromisoformat(payload["created_at"])
+        document_id = uuid.UUID(payload["document_id"])
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        binascii.Error,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise InvalidDocumentCursor("invalid document cursor") from exc
+    if created_at.tzinfo is None or created_at.utcoffset() is None:
+        raise InvalidDocumentCursor("invalid document cursor")
+    return DocumentListingCursor(created_at=created_at, document_id=document_id)
+
+
+def _document_update_status(document: Document) -> str:
+    if document.active_version is None:
+        return "pending"
+    if document.desired_version != document.active_version:
+        return "update_pending"
+    return "current"
+
+
+def list_documents(
+    *,
+    session: Session,
+    tenant_id: uuid.UUID,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> tuple[list[ListedDocument], str | None]:
+    """List visible documents for one trusted tenant using keyset pagination."""
+    if not 1 <= limit <= 100:
+        raise ValueError("document list limit must be between 1 and 100")
+    decoded_cursor = decode_document_cursor(cursor) if cursor is not None else None
+    statement = (
+        select(Document, IngestionJob)
+        .outerjoin(
+            IngestionJob,
+            and_(
+                IngestionJob.document_id == Document.id,
+                IngestionJob.version == Document.desired_version,
+                IngestionJob.tenant_id == tenant_id,
+            ),
+        )
+        .where(Document.tenant_id == tenant_id, Document.deleted_at.is_(None))
+        .order_by(Document.created_at.desc(), Document.id.desc())
+        .limit(limit + 1)
+    )
+    if decoded_cursor is not None:
+        statement = statement.where(
+            tuple_(Document.created_at, Document.id)
+            < tuple_(decoded_cursor.created_at, decoded_cursor.document_id)
+        )
+
+    rows = session.execute(statement).all()
+    has_more = len(rows) > limit
+    visible_rows = rows[:limit]
+    items = [
+        ListedDocument(
+            document_id=document.id,
+            name=document.name,
+            desired_version=document.desired_version,
+            active_version=document.active_version,
+            update_status=_document_update_status(document),
+            indexing_status=job.status if job is not None else None,
+            job_id=job.id if job is not None else None,
+            created_at=document.created_at,
+            updated_at=document.updated_at,
+        )
+        for document, job in visible_rows
+    ]
+    next_cursor = None
+    if has_more and items:
+        last_item = items[-1]
+        next_cursor = encode_document_cursor(
+            created_at=last_item.created_at,
+            document_id=last_item.document_id,
+        )
+    return items, next_cursor
 
 
 def document_version_object_key(document_id: uuid.UUID, version: int) -> str:

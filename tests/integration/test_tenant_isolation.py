@@ -208,5 +208,13 @@ def test_two_tenant_workflow_is_isolated(tenant_isolation_resources):
         wait=True,
     )
     current["principal"] = principal_a
+    listed_a = client.get("/api/v1/documents?limit=100")
+    assert listed_a.status_code == 200
+    listed_a_ids = {item["document_id"] for item in listed_a.json()["items"]}
+    assert str(document_a) in listed_a_ids
+    assert str(document_b) not in listed_a_ids
+    spoofed_listing = client.get(f"/api/v1/documents?tenant_id={principal_b.tenant_id}")
+    assert spoofed_listing.status_code == 200
+    assert {item["document_id"] for item in spoofed_listing.json()["items"]} == listed_a_ids
     forged_search = client.post("/api/v1/search", json={"query": "forged candidate"})
     assert all(item["document_id"] != str(document_b) for item in forged_search.json()["evidence"])

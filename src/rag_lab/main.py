@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -16,11 +16,13 @@ from rag_lab.documents import (
     DocumentDeletionError,
     DocumentNameConflictError,
     DocumentNotFoundError,
+    InvalidDocumentCursor,
     UploadPersistenceError,
     UploadStorageError,
     UploadTooLargeError,
     UploadValidationError,
     delete_document,
+    list_documents,
     store_document_replacement,
     store_document_upload,
 )
@@ -109,6 +111,23 @@ class DocumentResponse(BaseModel):
     update_status: Literal["current", "pending", "update_pending", "deleted"]
 
 
+class DocumentListItemResponse(BaseModel):
+    document_id: UUID
+    name: str
+    desired_version: int
+    active_version: int | None
+    update_status: Literal["current", "pending", "update_pending"]
+    indexing_status: JobStatus | None
+    job_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentListResponse(BaseModel):
+    items: list[DocumentListItemResponse]
+    next_cursor: str | None
+
+
 class DocumentVersionResponse(BaseModel):
     document_id: UUID
     version: int
@@ -141,6 +160,41 @@ class JobResponse(BaseModel):
     canceled_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+@app.get("/api/v1/documents", response_model=DocumentListResponse)
+def list_documents_endpoint(
+    limit: int = Query(default=50, ge=1, le=100),  # noqa: B008
+    cursor: str | None = Query(default=None),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+    principal: Principal = Depends(get_current_principal),  # noqa: B008
+) -> DocumentListResponse:
+    try:
+        items, next_cursor = list_documents(
+            session=session,
+            tenant_id=principal.tenant_id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except InvalidDocumentCursor as exc:
+        raise HTTPException(status_code=422, detail="invalid document cursor") from exc
+    return DocumentListResponse(
+        items=[
+            DocumentListItemResponse(
+                document_id=item.document_id,
+                name=item.name,
+                desired_version=item.desired_version,
+                active_version=item.active_version,
+                update_status=item.update_status,
+                indexing_status=item.indexing_status,
+                job_id=item.job_id,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+            for item in items
+        ],
+        next_cursor=next_cursor,
+    )
 
 
 @app.post(

@@ -180,10 +180,29 @@ def test_jwt_principal_authorizes_only_its_tenant(database_engine, monkeypatch) 
                 f"/api/v1/documents/{document_id}",
                 headers={"Authorization": f"Bearer {token(subject_b)}"},
             )
+            allowed_listing = client.get(
+                "/api/v1/documents",
+                headers={"Authorization": f"Bearer {token(subject_a)}"},
+            )
+            denied_listing = client.get(
+                "/api/v1/documents",
+                headers={"Authorization": f"Bearer {token(subject_b)}"},
+            )
+            unmapped_listing = client.get(
+                "/api/v1/documents",
+                headers={"Authorization": f"Bearer {token(f'unmapped-{uuid.uuid4()}')}"},
+            )
             missing = client.get(f"/api/v1/documents/{document_id}")
+            missing_listing = client.get("/api/v1/documents")
     finally:
         main_module.app.dependency_overrides.clear()
 
     assert allowed.status_code == 200
     assert denied.status_code == 404
     assert missing.status_code == 401
+    assert allowed_listing.status_code == 200
+    assert {item["document_id"] for item in allowed_listing.json()["items"]} == {str(document_id)}
+    assert denied_listing.status_code == 200
+    assert denied_listing.json()["items"] == []
+    assert unmapped_listing.status_code == 403
+    assert missing_listing.status_code == 401
