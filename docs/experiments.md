@@ -114,6 +114,37 @@ The runner does not expose HTTP endpoints, add repetition or aggregate metrics,
 or alter normal ingestion, worker, retrieval, publication, authentication, or
 configuration behavior.
 
+## Phase 5 repetition and reproducibility
+
+Milestone 4 adds `ExperimentRunner.run_repeated()`. It accepts one normalized
+scenario configuration, a nonnegative base seed, and a repetition count. Trial
+`i` receives the stable SHA-256-derived seed:
+
+```text
+int.from_bytes(
+    SHA256(
+        "rag-reliability-lab:sha256-v1:{scenario_id}:{scenario_version}:"
+        "{base_seed}:{i}"
+    ).digest()[:8],
+    "big",
+) >> 1
+```
+
+The resulting nonnegative 63-bit value is stored in `experiment_runs.seed`; the
+input is stored in `experiment_runs.base_seed`, added by migration 0013. Each
+trial retains its scenario version, repetition index, exact normalized
+configuration hash, dependency metadata, and available Git commit/dirty state.
+The scenario ID and version are part of the derivation domain, preventing
+unwanted cross-scenario seed collisions. The derivation uses no Python process
+hash and does not claim to make concurrent scheduling deterministic.
+
+Every trial calls `run_once()`, so it receives a new run UUID and independent
+resource identifiers. Repetition is distinct from application worker retries:
+the repetition index identifies an experiment trial, while worker attempt
+counts remain observations of the application job. `fail_fast=True` stops after
+the first failed trial; `fail_fast=False` preserves the failed run and continues
+with later trials. No automatic retry or aggregate metric is introduced.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |

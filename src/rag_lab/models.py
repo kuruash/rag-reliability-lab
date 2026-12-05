@@ -389,6 +389,7 @@ class ExperimentRun(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     scenario_id: Mapped[str] = mapped_column(String(5), nullable=False)
     scenario_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    base_seed: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     seed: Mapped[int] = mapped_column(BigInteger, nullable=False)
     repetition_index: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[ExperimentRunStatus] = mapped_column(

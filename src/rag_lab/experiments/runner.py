@@ -1,5 +1,7 @@
 """Reusable execution contracts and orchestration for Phase 5 experiments."""
 
+import hashlib
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -8,13 +10,75 @@ from uuid import UUID
 from sqlalchemy.engine import make_url
 
 from rag_lab.config import Settings
-from rag_lab.experiments.persistence import ExperimentPersistence
+from rag_lab.experiments.persistence import (
+    ExperimentPersistence,
+    ExperimentPersistenceError,
+    normalize_json,
+)
 from rag_lab.experiments.registry import DEFAULT_SCENARIO_REGISTRY, ScenarioRegistry
 from rag_lab.models import ExperimentRun
 
 
 class ExperimentEnvironmentError(ValueError):
     """Raised when execution is not explicitly configured for an isolated environment."""
+
+
+MAX_REPETITIONS = 1000
+SEED_DERIVATION_VERSION = "sha256-v1"
+
+
+def derive_trial_seed(
+    scenario_id: str,
+    scenario_version: int,
+    base_seed: int,
+    repetition_index: int,
+) -> int:
+    """Derive a stable nonnegative 63-bit seed for one repetition."""
+
+    if not scenario_id.strip():
+        raise ExperimentPersistenceError("scenario_id must be a non-empty string")
+    if isinstance(scenario_version, bool) or not isinstance(scenario_version, int):
+        raise ExperimentPersistenceError("scenario_version must be an integer")
+    if scenario_version < 1:
+        raise ExperimentPersistenceError("scenario_version must be positive")
+    if isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0:
+        raise ExperimentPersistenceError("base_seed must be a nonnegative integer")
+    if (
+        isinstance(repetition_index, bool)
+        or not isinstance(repetition_index, int)
+        or repetition_index < 0
+    ):
+        raise ExperimentPersistenceError("repetition_index must be a nonnegative integer")
+    material = (
+        f"rag-reliability-lab:{SEED_DERIVATION_VERSION}:{scenario_id}:"
+        f"{scenario_version}:{base_seed}:{repetition_index}"
+    )
+    return int.from_bytes(hashlib.sha256(material.encode("utf-8")).digest()[:8], "big") >> 1
+
+
+def collect_git_metadata() -> tuple[str | None, bool]:
+    """Return Git commit and dirty state when this code runs inside a checkout."""
+
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        ).stdout.strip()
+        dirty = bool(
+            subprocess.run(
+                ["git", "status", "--porcelain"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+        )
+        return commit or None, dirty
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None, False
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +163,15 @@ class ExperimentRunResult:
     scenario: ScenarioResult
 
 
+@dataclass(frozen=True, slots=True)
+class RepeatedExperimentResult:
+    """Results for the independently persisted trials in one repetition batch."""
+
+    base_seed: int
+    results: tuple[ExperimentRunResult, ...]
+    stopped_early: bool
+
+
 class ExperimentRunner:
     """Run one registered scenario and persist every durable outcome."""
 
@@ -125,7 +198,8 @@ class ExperimentRunner:
         dataset_metadata: Mapping[str, Any] | None = None,
         dependency_metadata: Mapping[str, Any] | None = None,
         git_commit: str | None = None,
-        git_dirty: bool = False,
+        git_dirty: bool | None = None,
+        base_seed: int | None = None,
     ) -> ExperimentRunResult:
         scenario = self._registry.get(scenario_id)
         try:
@@ -134,15 +208,23 @@ class ExperimentRunner:
             raise ExperimentEnvironmentError(
                 f"no executor is registered for {scenario.scenario_id}"
             ) from exc
+        normalized_configuration = self._configuration(configuration)
+        normalized_dependencies = self._metadata(dependency_metadata)
+        if git_commit is None or git_dirty is None:
+            detected_commit, detected_dirty = collect_git_metadata()
+            git_commit = git_commit or detected_commit
+            git_dirty = detected_dirty if git_dirty is None else git_dirty
+        resolved_base_seed = seed if base_seed is None else base_seed
 
         run = self._persistence.create_run(
             scenario_id=scenario.scenario_id,
             scenario_version=scenario.version,
             seed=seed,
             repetition_index=repetition_index,
-            configuration=configuration,
+            base_seed=resolved_base_seed,
+            configuration=normalized_configuration,
             dataset_metadata=dataset_metadata,
-            dependency_metadata=dependency_metadata,
+            dependency_metadata=normalized_dependencies,
             git_commit=git_commit,
             git_dirty=git_dirty,
         )
@@ -150,9 +232,9 @@ class ExperimentRunner:
         context = ExperimentContext(
             run_id=run.id,
             seed=seed,
-            configuration=configuration,
+            configuration=normalized_configuration,
             resource_isolation=self._resource_ids(run.id),
-            dependency_metadata=dependency_metadata or {},
+            dependency_metadata=normalized_dependencies,
         )
         result: ScenarioResult | None = None
         failures: list[str] = []
@@ -192,6 +274,80 @@ class ExperimentRunner:
         else:
             self._persistence.complete_run(run.id)
         return ExperimentRunResult(run=self._persistence.get_run(run.id), scenario=result)
+
+    def run_repeated(
+        self,
+        *,
+        scenario_id: str,
+        base_seed: int,
+        configuration: Mapping[str, Any],
+        repetitions: int,
+        dataset_metadata: Mapping[str, Any] | None = None,
+        dependency_metadata: Mapping[str, Any] | None = None,
+        fail_fast: bool = True,
+    ) -> RepeatedExperimentResult:
+        """Run independently persisted trials with deterministic derived seeds."""
+
+        if isinstance(repetitions, bool) or not isinstance(repetitions, int):
+            raise ExperimentPersistenceError("repetitions must be an integer")
+        if repetitions < 1 or repetitions > MAX_REPETITIONS:
+            raise ExperimentPersistenceError(f"repetitions must be between 1 and {MAX_REPETITIONS}")
+        if not isinstance(fail_fast, bool):
+            raise ExperimentPersistenceError("fail_fast must be a boolean")
+        normalized_configuration = self._configuration(configuration)
+        normalized_dependencies = self._metadata(dependency_metadata)
+        scenario = self._registry.get(scenario_id)
+        normalized_dependencies["experiment_runner"] = {
+            "seed_derivation": SEED_DERIVATION_VERSION,
+            "scenario_id": scenario.scenario_id,
+            "scenario_version": scenario.version,
+            "base_seed": base_seed,
+            "repetitions": repetitions,
+            "fail_fast": fail_fast,
+        }
+        git_commit, git_dirty = collect_git_metadata()
+        results: list[ExperimentRunResult] = []
+        stopped_early = False
+        for repetition_index in range(repetitions):
+            result = self.run_once(
+                scenario_id=scenario_id,
+                seed=derive_trial_seed(
+                    scenario.scenario_id,
+                    scenario.version,
+                    base_seed,
+                    repetition_index,
+                ),
+                base_seed=base_seed,
+                configuration=normalized_configuration,
+                repetition_index=repetition_index,
+                dataset_metadata=dataset_metadata,
+                dependency_metadata=normalized_dependencies,
+                git_commit=git_commit,
+                git_dirty=git_dirty,
+            )
+            results.append(result)
+            if fail_fast and result.run.status != "completed":
+                stopped_early = True
+                break
+        return RepeatedExperimentResult(
+            base_seed=base_seed,
+            results=tuple(results),
+            stopped_early=stopped_early,
+        )
+
+    @staticmethod
+    def _configuration(configuration: Mapping[str, Any]) -> dict[str, Any]:
+        normalized = normalize_json(configuration)
+        if not isinstance(normalized, dict):
+            raise ExperimentPersistenceError("configuration must be a JSON object")
+        return normalized
+
+    @staticmethod
+    def _metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
+        normalized = normalize_json(metadata or {})
+        if not isinstance(normalized, dict):
+            raise ExperimentPersistenceError("dependency metadata must be a JSON object")
+        return normalized
 
     def _resource_ids(self, run_id: UUID) -> dict[str, str]:
         prefix = f"{self._environment.resource_prefix}-{run_id.hex}"

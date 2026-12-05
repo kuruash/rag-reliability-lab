@@ -94,6 +94,7 @@ class ExperimentPersistence:
         scenario_version: int,
         seed: int,
         repetition_index: int,
+        base_seed: int | None = None,
         configuration: Mapping[str, Any],
         dataset_metadata: Mapping[str, Any] | None = None,
         dependency_metadata: Mapping[str, Any] | None = None,
@@ -101,10 +102,18 @@ class ExperimentPersistence:
         git_dirty: bool = False,
     ) -> ExperimentRun:
         self._validate_scenario(scenario_id, scenario_version)
-        if seed < 0:
-            raise ExperimentPersistenceError("seed must be nonnegative")
-        if repetition_index < 0:
-            raise ExperimentPersistenceError("repetition_index must be nonnegative")
+        if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+            raise ExperimentPersistenceError("seed must be a nonnegative integer")
+        if base_seed is not None and (
+            isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0
+        ):
+            raise ExperimentPersistenceError("base_seed must be a nonnegative integer")
+        if (
+            isinstance(repetition_index, bool)
+            or not isinstance(repetition_index, int)
+            or repetition_index < 0
+        ):
+            raise ExperimentPersistenceError("repetition_index must be a nonnegative integer")
         if not isinstance(git_dirty, bool):
             raise ExperimentPersistenceError("git_dirty must be a boolean")
 
@@ -121,6 +130,7 @@ class ExperimentPersistence:
         run = ExperimentRun(
             scenario_id=scenario_id,
             scenario_version=scenario_version,
+            base_seed=seed if base_seed is None else base_seed,
             seed=seed,
             repetition_index=repetition_index,
             status=ExperimentRunStatus.PLANNED,

@@ -18,14 +18,17 @@ from rag_lab.experiments.registry import (
     list_scenarios,
 )
 from rag_lab.experiments.runner import (
+    SEED_DERIVATION_VERSION,
     ExperimentContext,
     ExperimentEnvironment,
     ExperimentEnvironmentError,
     ExperimentRunner,
     ExperimentRunResult,
     ObservationDraft,
+    RepeatedExperimentResult,
     ScenarioExecutor,
     ScenarioResult,
+    derive_trial_seed,
 )
 from rag_lab.experiments.types import (
     DeterminismMetadata,
@@ -58,6 +61,9 @@ __all__ = [
     "configuration_hash",
     "normalize_json",
     "ObservationDraft",
+    "RepeatedExperimentResult",
+    "SEED_DERIVATION_VERSION",
     "ScenarioExecutor",
     "ScenarioResult",
+    "derive_trial_seed",
 ]
