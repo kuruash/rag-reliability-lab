@@ -32,6 +32,7 @@ def test_verified_subject_resolves_to_server_side_tenant_membership(session: Ses
             role="admin",
             external_issuer=issuer,
             external_subject=subject,
+            external_identity_status="active",
         )
     )
     session.commit()
@@ -56,12 +57,14 @@ def test_same_subject_from_different_issuers_maps_to_distinct_users(session: Ses
                 email=f"issuer-a-{uuid.uuid4()}@example.invalid",
                 external_issuer="https://issuer-a.example",
                 external_subject=subject,
+                external_identity_status="active",
             ),
             User(
                 tenant_id=tenant_b.id,
                 email=f"issuer-b-{uuid.uuid4()}@example.invalid",
                 external_issuer="https://issuer-b.example",
                 external_subject=subject,
+                external_identity_status="active",
             ),
         ]
     )
@@ -130,12 +133,14 @@ def test_jwt_principal_authorizes_only_its_tenant(database_engine, monkeypatch) 
                     email=f"a-{uuid.uuid4()}@example.invalid",
                     external_issuer=issuer,
                     external_subject=subject_a,
+                    external_identity_status="active",
                 ),
                 User(
                     tenant_id=tenant_b.id,
                     email=f"b-{uuid.uuid4()}@example.invalid",
                     external_issuer=issuer,
                     external_subject=subject_b,
+                    external_identity_status="active",
                 ),
             ]
         )

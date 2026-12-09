@@ -53,6 +53,11 @@ class CleanupStatus(enum.StrEnum):
     FAILED = "failed"
 
 
+class ExternalIdentityStatus(enum.StrEnum):
+    ACTIVE = "active"
+    REVOKED = "revoked"
+
+
 class ExperimentRunStatus(enum.StrEnum):
     PLANNED = "planned"
     RUNNING = "running"
@@ -87,6 +92,19 @@ class User(TimestampMixin, Base):
             "(external_issuer IS NULL) = (external_subject IS NULL)",
             name="ck_users_external_identity_pair",
         ),
+        CheckConstraint(
+            "external_identity_status IS NULL OR external_identity_status IN ('active', 'revoked')",
+            name="ck_users_external_identity_status",
+        ),
+        CheckConstraint(
+            "((external_identity_status IS NULL AND external_issuer IS NULL "
+            "AND external_subject IS NULL) "
+            "OR (external_identity_status = 'active' AND external_issuer IS NOT NULL "
+            "AND external_subject IS NOT NULL) "
+            "OR (external_identity_status = 'revoked' AND external_issuer IS NOT NULL "
+            "AND external_subject IS NOT NULL)) IS TRUE",
+            name="ck_users_external_identity_status_mapping",
+        ),
         CheckConstraint("role IN ('member', 'admin')", name="ck_users_role"),
         Index("ix_users_tenant_id", "tenant_id"),
     )
@@ -97,6 +115,7 @@ class User(TimestampMixin, Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="member")
     external_issuer: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     external_subject: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    external_identity_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     tenant: Mapped[Tenant] = relationship(back_populates="users")
 

@@ -43,6 +43,59 @@ PostgreSQL acts as the source of truth for document lifecycle state. Qdrant prov
 
 See [System Architecture](docs/architecture.md) for the complete design.
 
+## Operator-only Auth0 identity provisioning
+
+JWT verification maps the exact verified `(issuer, subject)` pair to a local
+`users` row. Provisioning is intentionally a local operator CLI operation;
+there is no public signup or provisioning API, and the CLI does not use an
+Auth0 Management API secret.
+
+The operator must already have PostgreSQL access and know the existing tenant
+UUID. The email argument is local display metadata only and is never used as
+the authorization identity key. The role must be explicitly `member` or
+`admin`; there is no implicit admin default:
+
+```bash
+uv run python -m rag_lab.cli provision-user \
+  --issuer "https://YOUR_AUTH0_DOMAIN/" \
+  --subject "auth0|PROVIDER_SUBJECT" \
+  --tenant-id "EXISTING_TENANT_UUID" \
+  --email "operator-confirmed-metadata@example.com" \
+  --role member
+```
+
+The issuer and subject must be copied from a verified Auth0 access token or
+trusted Auth0 application diagnostics; do not substitute an email address.
+The command requires the tenant to exist, rejects reassignment to another
+tenant, and repeats are idempotent only when the tenant, role, and metadata
+match exactly. Mismatches fail without changing the mapping.
+
+To revoke the external login while retaining the local user, tenant record,
+role, and metadata, run:
+
+```bash
+uv run python -m rag_lab.cli revoke-user \
+  --issuer "https://YOUR_AUTH0_DOMAIN/" \
+  --subject "auth0|PROVIDER_SUBJECT"
+```
+
+Revocation changes only the external identity status; repeated revocation is a
+safe no-op. The mapping remains durable and is marked revoked,
+so the valid JWT receives 403 and ordinary provisioning cannot silently reuse
+it. To explicitly reactivate the original user under the original tenant, run:
+
+```bash
+uv run python -m rag_lab.cli reactivate-user \
+  --issuer "https://YOUR_AUTH0_DOMAIN/" \
+  --subject "auth0|PROVIDER_SUBJECT" \
+  --tenant-id "ORIGINAL_TENANT_UUID"
+```
+
+Reactivation rejects any different tenant and never creates a second user.
+Changing ownership requires a separately reviewed administrative migration.
+Never run these commands with browser-supplied tenant IDs, roles, tokens, or
+credentials.
+
 ## Planned Features
 
 ### Document management

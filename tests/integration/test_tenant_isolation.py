@@ -54,12 +54,14 @@ def tenant_isolation_resources(database_engine, monkeypatch):
             email=f"a-{uuid.uuid4()}@example.invalid",
             external_issuer="https://isolation.example",
             external_subject=f"subject-a-{uuid.uuid4()}",
+            external_identity_status="active",
         )
         user_b = User(
             tenant_id=tenant_b.id,
             email=f"b-{uuid.uuid4()}@example.invalid",
             external_issuer="https://isolation.example",
             external_subject=f"subject-b-{uuid.uuid4()}",
+            external_identity_status="active",
         )
         session.add_all([user_a, user_b])
         session.commit()
