@@ -1,6 +1,6 @@
 # RAG Reliability Lab web application
 
-This is the Phase 6 React + TypeScript frontend. It provides document workflows from Milestone 2 plus semantic search and grounded chat from Milestone 3.
+This is the Phase 6 React + TypeScript frontend. It provides document workflows from Milestone 2 plus semantic search, grounded chat, and Auth0-backed UI authentication.
 
 ## Development
 
@@ -11,11 +11,14 @@ npm install
 npm run dev
 ```
 
-The API base URL is configured with `VITE_API_BASE_URL`. It defaults to an empty string, which uses the browser's current origin:
+Copy `.env.example` to `.env.local` and fill in the public Auth0 application settings. `.env.local` is ignored and must never contain a client secret or token. The Auth0 API audience must be exactly the backend's `RAG_LAB_AUTH_AUDIENCE` value:
 
 ```bash
-VITE_API_BASE_URL=http://localhost:8000 npm run dev
+cp .env.example .env.local
+npm run dev
 ```
+
+For the configured dashboard, use `https://api.rag-reliability-lab.dev` as `VITE_AUTH0_AUDIENCE`. Register the local redirect URI (`http://localhost:5173`) and the deployed frontend redirect URI in Auth0. `VITE_API_BASE_URL` may be empty when the frontend is served from the API origin, or set to the FastAPI origin for local split development.
 
 Checks:
 
@@ -39,11 +42,13 @@ The client mirrors the current FastAPI routes in `src/rag_lab/main.py`:
 - `POST /api/v1/search`
 - `POST /api/v1/chat`
 
-There is currently no document-list endpoint. The Documents page therefore requires a known document UUID and explicitly reports that limitation. The API client does not invent a listing route or provide production mock data.
+The application requires an authenticated Auth0 session before rendering Documents, Search, or Chat. Auth0 is configured as a public SPA client using Authorization Code + PKCE, RS256 access tokens, and the custom RAG API audience. The SDK is configured with memory token caching and refresh tokens enabled; tokens are not written to localStorage. A page reload may require a new Auth0 redirect because the cache is intentionally memory-only.
 
-Protected routes use the backend's shared authentication dependency. In local development, the backend's explicit development auth mode supplies its fixed development principal. In production, callers must supply a verified bearer JWT. This frontend does not implement login and does not persist credentials.
+Protected routes use the backend's shared authentication dependency. In production, the backend validates the Auth0 issuer, audience, RS256 signature, JWKS, and expiration before resolving `(issuer, subject)` to a local user and tenant. The frontend never sends a tenant identifier. In local development, set `VITE_AUTH_MODE=development` explicitly in a non-production Vite build to use the backend's fixed development principal; this mode is rejected from production behavior and is not an Auth0 fallback.
 
-Authentication is an injectable `AccessTokenProvider` function. The application currently uses the default provider, which returns no token; an embedding application can construct `ApiClient` with an async provider that obtains a token through its own session mechanism. Tokens are kept out of localStorage and are never hardcoded.
+Authentication is an injectable `AccessTokenProvider` function. The Auth0 session adapter connects `getAccessTokenSilently({ authorizationParams: { audience } })` to that provider. Token-acquisition failures are converted to a safe user-facing error without exposing SDK details or token values. The API client does not automatically replay non-idempotent operations after a 401.
+
+The UI distinguishes 401 (session missing or expired) from 403 (verified identity has no authorized application membership). Tenant membership remains a backend concern; this PR does not provision users or add login endpoints.
 
 The backend returns HTTP 202 for upload and replacement because indexing is not assumed to be immediate. The Documents workflow displays the returned identifiers and polls job status. Search and chat responses are rendered only from the response contracts, including insufficient-evidence and abstained statuses.
 

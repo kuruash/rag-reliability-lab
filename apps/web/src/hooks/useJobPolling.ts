@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { JobResponse, JobStatus } from "../api/types";
+import { authAwareErrorMessage } from "../auth/errors";
 
 const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(["completed", "failed", "canceled"]);
 
@@ -40,7 +41,7 @@ export function useJobPolling(
         intervalMs = Math.min(intervalMs * 2, maxIntervalMs);
       } catch (caught) {
         if (!active || controller.signal.aborted) return;
-        setState({ job: null, loading: false, error: caught instanceof Error ? caught.message : "Unable to load job status" });
+        setState({ job: null, loading: false, error: authAwareErrorMessage(caught, "Unable to load job status") });
       }
     };
 
