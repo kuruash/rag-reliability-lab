@@ -205,9 +205,12 @@ Protected API routes use a verified bearer JWT in production mode. Configure:
 RAG_LAB_ENVIRONMENT=production
 RAG_LAB_AUTH_MODE=jwt
 RAG_LAB_AUTH_ISSUER=https://identity.example.com/
-RAG_LAB_AUTH_AUDIENCE=rag-lab-api
+RAG_LAB_AUTH_AUDIENCE=https://api.rag-reliability-lab.dev
 RAG_LAB_AUTH_JWKS_URL=https://identity.example.com/.well-known/jwks.json
 RAG_LAB_AUTH_ALLOWED_ALGORITHMS=RS256
+RAG_LAB_CORS_ALLOWED_ORIGINS=https://web.example.com
+RAG_LAB_CORS_ALLOWED_METHODS=GET,POST,PUT,DELETE,OPTIONS
+RAG_LAB_CORS_ALLOWED_HEADERS=Authorization,Content-Type
 ```
 
 The application validates the signature, issuer, audience, required subject,
@@ -218,6 +221,28 @@ external identity mappings in the `users` table before accepting production
 traffic. Missing/invalid credentials return `401`; a verified identity without
 a local tenant membership returns `403`; a resource in another tenant is
 reported as not found.
+
+For local browser integration with the Auth0 SPA, keep the environment
+non-production while using JWT verification and allow only the Vite origin:
+
+```dotenv
+RAG_LAB_ENVIRONMENT=development
+RAG_LAB_AUTH_MODE=jwt
+RAG_LAB_AUTH_ISSUER=https://<your-auth0-domain>/
+RAG_LAB_AUTH_AUDIENCE=https://api.rag-reliability-lab.dev
+RAG_LAB_AUTH_JWKS_URL=https://<your-auth0-domain>/.well-known/jwks.json
+RAG_LAB_AUTH_ALLOWED_ALGORITHMS=RS256
+RAG_LAB_CORS_ALLOWED_ORIGINS=http://localhost:5173
+RAG_LAB_CORS_ALLOWED_METHODS=GET,POST,PUT,DELETE,OPTIONS
+RAG_LAB_CORS_ALLOWED_HEADERS=Authorization,Content-Type
+```
+
+CORS never permits wildcard origins or credentials. The bearer token is sent
+in the `Authorization` header, and the middleware handles `OPTIONS`
+preflight requests for the configured methods and request headers. Production
+origins must use HTTPS. The API does not provide public or automatic user
+provisioning; each verified `(issuer, subject)` must already have a local
+`users` membership.
 
 For local development and the existing isolated integration tests, use the
 explicit non-production configuration in `.env.example`:
