@@ -1,7 +1,37 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_CORS_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "OPTIONS"})
+_CORS_HEADERS = frozenset({"authorization", "content-type"})
+
+
+def _csv_values(value: str, name: str) -> tuple[str, ...]:
+    values = tuple(item.strip() for item in value.split(",") if item.strip())
+    if not values or any("*" in item for item in values):
+        raise ValueError(f"{name} must contain explicit non-wildcard values")
+    return values
+
+
+def _validate_origins(value: str, environment: str) -> tuple[str, ...]:
+    origins = _csv_values(value, "cors_allowed_origins")
+    for origin in origins:
+        parsed = urlsplit(origin)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError("cors_allowed_origins must contain valid origins only")
+        if environment == "production" and parsed.scheme != "https":
+            raise ValueError("production CORS origins must use HTTPS")
+    return origins
 
 
 class Settings(BaseSettings):
@@ -17,6 +47,9 @@ class Settings(BaseSettings):
     auth_timeout_seconds: float = 5.0
     auth_clock_skew_seconds: float = 30.0
     auth_allowed_algorithms: str = "RS256"
+    cors_allowed_origins: str = "https://invalid.invalid"
+    cors_allowed_methods: str = "GET,POST,PUT,DELETE,OPTIONS"
+    cors_allowed_headers: str = "Authorization,Content-Type"
     database_url: str = "postgresql+psycopg://rag_lab:rag_lab_dev@localhost:55433/rag_lab"
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
@@ -80,6 +113,19 @@ class Settings(BaseSettings):
             "https://"
         ):
             raise ValueError("production JWKS URL must use HTTPS")
+        _validate_origins(self.cors_allowed_origins, self.environment)
+        methods = {
+            method.upper()
+            for method in _csv_values(self.cors_allowed_methods, "cors_allowed_methods")
+        }
+        if methods != _CORS_METHODS:
+            raise ValueError("cors_allowed_methods must be GET,POST,PUT,DELETE,OPTIONS")
+        headers = {
+            header.lower()
+            for header in _csv_values(self.cors_allowed_headers, "cors_allowed_headers")
+        }
+        if headers != _CORS_HEADERS:
+            raise ValueError("cors_allowed_headers must be Authorization,Content-Type")
         algorithms = [value.strip() for value in self.auth_allowed_algorithms.split(",")]
         if not algorithms or any(
             algorithm not in {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
@@ -159,6 +205,18 @@ class Settings(BaseSettings):
         if self.reconciliation_batch_size <= 0:
             raise ValueError("reconciliation_batch_size must be greater than zero")
         return self
+
+    @property
+    def cors_allowed_origins_list(self) -> list[str]:
+        return list(_validate_origins(self.cors_allowed_origins, self.environment))
+
+    @property
+    def cors_allowed_methods_list(self) -> list[str]:
+        return list(_csv_values(self.cors_allowed_methods, "cors_allowed_methods"))
+
+    @property
+    def cors_allowed_headers_list(self) -> list[str]:
+        return list(_csv_values(self.cors_allowed_headers, "cors_allowed_headers"))
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="RAG_LAB_", extra="ignore")
 

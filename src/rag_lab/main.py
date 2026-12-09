@@ -3,6 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -38,7 +39,19 @@ from rag_lab.retrieval import (
 )
 from rag_lab.storage_clients import create_minio_client, create_qdrant_client
 
+
+def configure_cors(application: FastAPI, config=settings) -> None:
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=config.cors_allowed_origins_list,
+        allow_methods=config.cors_allowed_methods_list,
+        allow_headers=config.cors_allowed_headers_list,
+        allow_credentials=False,
+    )
+
+
 app = FastAPI(title=settings.app_name)
+configure_cors(app)
 
 
 @app.get("/health/live")
