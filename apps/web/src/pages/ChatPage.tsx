@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { ChatResponse } from "../api/types";
+import { authAwareErrorMessage } from "../auth/errors";
 import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState";
 
 function isAbortError(caught: unknown): boolean {
@@ -56,7 +57,7 @@ export function ChatPage({ api }: { api: ApiClient }) {
       setResult(response);
     } catch (caught) {
       if (controller.signal.aborted || requestSequence !== requestSequenceRef.current || isAbortError(caught)) return;
-      setError(caught instanceof Error ? caught.message : "Chat request failed.");
+      setError(authAwareErrorMessage(caught, "Chat request failed."));
     } finally {
       if (requestSequence === requestSequenceRef.current) {
         controllerRef.current = null;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { SearchResponse } from "../api/types";
+import { authAwareErrorMessage } from "../auth/errors";
 import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState";
 
 function isAbortError(caught: unknown): boolean {
@@ -38,7 +39,7 @@ export function SearchPage({ api }: { api: ApiClient }) {
       setResult(response);
     } catch (caught) {
       if (controller.signal.aborted || requestSequence !== requestSequenceRef.current || isAbortError(caught)) return;
-      setError(caught instanceof Error ? caught.message : "Search failed.");
+      setError(authAwareErrorMessage(caught, "Search failed."));
     } finally {
       if (requestSequence === requestSequenceRef.current) {
         controllerRef.current = null;

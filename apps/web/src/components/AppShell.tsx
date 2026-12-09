@@ -4,7 +4,9 @@ export type AppSection = "documents" | "search" | "chat";
 
 interface AppShellProps {
   activeSection: AppSection;
+  accountLabel: string | null;
   onSectionChange: (section: AppSection) => void;
+  onSignOut: () => void;
   children: ReactNode;
 }
 
@@ -14,7 +16,7 @@ const sections: Array<{ id: AppSection; label: string }> = [
   { id: "chat", label: "Chat" },
 ];
 
-export function AppShell({ activeSection, onSectionChange, children }: AppShellProps) {
+export function AppShell({ activeSection, accountLabel, onSectionChange, onSignOut, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -22,7 +24,10 @@ export function AppShell({ activeSection, onSectionChange, children }: AppShellP
           <p className="eyebrow">RAG Reliability Lab</p>
           <h1>Document workspace</h1>
         </div>
-        <span className="phase-badge">Phase 6 foundation</span>
+        <div className="account-controls">
+          {accountLabel && <span className="phase-badge">{accountLabel}</span>}
+          <button onClick={onSignOut} type="button">Sign out</button>
+        </div>
       </header>
       <div className="shell-body">
         <nav className="sidebar" aria-label="Primary navigation">

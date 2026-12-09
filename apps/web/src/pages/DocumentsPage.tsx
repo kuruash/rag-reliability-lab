@@ -7,6 +7,7 @@ import type {
   DocumentUploadResponse,
   DocumentVersionResponse,
 } from "../api/types";
+import { authAwareErrorMessage } from "../auth/errors";
 import { ErrorState, EmptyState, LoadingState } from "../components/AsyncState";
 import { JobStatusPanel } from "../components/JobStatusPanel";
 import { validatePdfFile } from "../utils/uploadValidation";
@@ -17,7 +18,7 @@ interface DocumentData {
 }
 
 function errorMessage(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback;
+  return authAwareErrorMessage(caught, fallback);
 }
 
 function UploadResult({ api, result }: { api: ApiClient; result: DocumentUploadResponse | DocumentUpdateResponse }) {
