@@ -221,6 +221,50 @@ statistical significance. Recovery metrics remain unavailable unless explicit
 boolean recovery outcomes or valid monotonic latency observations were
 persisted.
 
+## F-001 stale-vector visibility and reconciliation
+
+Milestone 7 PR 1 provides an executable `F001StaleVectorExecutor` for the
+existing `ExperimentRunner`. It uses only the run-scoped PostgreSQL session
+factory and Qdrant collection supplied by the experiment environment.
+
+The executor creates and publishes version 1, creates and publishes version 2,
+and deliberately does not invoke obsolete-vector cleanup after version 2 is
+published. That omission is the experiment-only injected fault boundary; no
+production cleanup or retrieval behavior is changed. The executor proves the
+fault is present by retrieving the deterministic version-1 point directly from
+the run-scoped Qdrant collection before searching.
+
+It then calls the production `search_evidence` function with PostgreSQL-backed
+active-version validation. Persisted observations include the initial and
+replacement active versions, physical stale-point count, superseded candidates
+not returned as evidence, the INV-02 assertion, and recovery results. The
+scenario passes only when version 2 is active, the stale point physically
+exists, no version-1 evidence is returned, and reconciliation removes exactly
+the stale point.
+
+Reconciliation is run twice. The first run must delete the stale point without
+failure; the second run must delete nothing and fail nothing. The second run is
+the idempotency observation. Physical Qdrant presence is checked before
+reconciliation so the experiment cannot mistake an already-clean index for a
+successful visibility check.
+
+The isolated integration test runs two independent repetitions. Each receives
+an independent run UUID, Qdrant collection, PostgreSQL data identifiers, and
+derived seed. The executor uses a fixed local embedding provider and no timing
+delays. It requires the dedicated PostgreSQL integration database and reachable
+Qdrant service; it must not target the normal development database.
+
+Focused execution:
+
+```bash
+pytest -q tests/unit/test_f001_executor.py tests/integration/test_experiment_f001.py
+```
+
+This verifies the named visibility boundary only. It does not prove that
+physical cleanup is transactional with PostgreSQL, that arbitrary process
+crashes are safe, or that retrieval is linearizable after a commit occurring
+after its final validation checkpoint.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
