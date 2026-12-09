@@ -31,6 +31,12 @@ from rag_lab.experiments.registry import (
     get_scenario,
     list_scenarios,
 )
+from rag_lab.experiments.reporting import (
+    REPORT_SCHEMA_VERSION,
+    ExperimentReporter,
+    ReportError,
+    ReportOutputError,
+)
 from rag_lab.experiments.runner import (
     SEED_DERIVATION_VERSION,
     ExperimentContext,
@@ -56,6 +62,7 @@ __all__ = [
     "DeterminismMetadata",
     "ExperimentNotFoundError",
     "ExperimentMetrics",
+    "ExperimentReporter",
     "ExperimentContext",
     "ExperimentEnvironment",
     "ExperimentEnvironmentError",
@@ -73,6 +80,9 @@ __all__ = [
     "LatencySummary",
     "MetricObservation",
     "MetricsError",
+    "ReportError",
+    "ReportOutputError",
+    "REPORT_SCHEMA_VERSION",
     "ObservationCategory",
     "RunMetrics",
     "ScenarioRegistry",

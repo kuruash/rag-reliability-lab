@@ -3,11 +3,14 @@ import logging
 import sys
 import threading
 import uuid
+from pathlib import Path
 
 from rag_lab.config import settings
 from rag_lab.db import SessionLocal
 from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
+from rag_lab.experiments.persistence import ExperimentPersistence
+from rag_lab.experiments.reporting import ExperimentReporter, ReportError
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
 from rag_lab.object_cleanup import DocumentObjectReconciler
@@ -52,6 +55,20 @@ def build_parser() -> argparse.ArgumentParser:
     reconcile_mode = reconcile.add_mutually_exclusive_group(required=True)
     reconcile_mode.add_argument("--dry-run", action="store_true", help="report candidates only")
     reconcile_mode.add_argument("--execute", action="store_true", help="delete safe candidates")
+    report = commands.add_parser("report", help="generate reports from persisted experiment runs")
+    report.add_argument(
+        "--run-id",
+        required=True,
+        action="append",
+        type=_document_id,
+        help="persisted experiment run UUID; repeat to include multiple runs",
+    )
+    report.add_argument(
+        "--output-dir",
+        required=True,
+        type=Path,
+        help="explicit directory in which JSON and Markdown reports are written",
+    )
     return parser
 
 
@@ -97,7 +114,24 @@ def main(argv: list[str] | None = None) -> int:
         return run_worker(poll=args.poll)
     if args.command == "reconcile":
         return run_reconcile(dry_run=args.dry_run)
+    if args.command == "report":
+        return run_report(run_ids=args.run_id, output_dir=args.output_dir)
     return 2
+
+
+def run_report(*, run_ids: list[uuid.UUID], output_dir: Path) -> int:
+    """Generate reports from persisted rows without executing scenarios."""
+
+    persistence = ExperimentPersistence(lambda: SessionLocal())
+    try:
+        json_path, markdown_path = ExperimentReporter(persistence).write_reports(
+            run_ids, output_dir
+        )
+    except (ReportError, ValueError) as exc:
+        print(f"report failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"report written: json={json_path} markdown={markdown_path}")
+    return 0
 
 
 def run_dispatch(*, poll: bool) -> int:

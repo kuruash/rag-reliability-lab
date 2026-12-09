@@ -16,6 +16,18 @@ def test_cli_validates_ingest_arguments() -> None:
     assert args.version == 2
 
 
+def test_cli_parses_read_only_report_arguments() -> None:
+    run_id = "00000000-0000-0000-0000-000000000002"
+
+    args = cli.build_parser().parse_args(
+        ["report", "--run-id", run_id, "--output-dir", "./reports"]
+    )
+
+    assert args.command == "report"
+    assert args.run_id == [uuid.UUID(run_id)]
+    assert str(args.output_dir) == "reports"
+
+
 def test_cli_delegates_to_coordinator_and_reports_active_version(monkeypatch, capsys) -> None:
     document_id = uuid.uuid4()
 

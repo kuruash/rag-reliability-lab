@@ -176,6 +176,51 @@ without an eligible denominator are represented by `None`. F-002 currently emits
 no recovery outcome or latency observations, so those metrics remain explicitly
 unavailable for F-002.
 
+## Phase 5 reproducible experiment reports
+
+Milestone 6 renders reports from selected persisted `experiment_runs` and
+`experiment_observations` rows. `ExperimentReporter` never invokes a scenario
+executor, retries a run, or writes experiment data. It validates the selected
+runs through `ExperimentMetrics`, so runs with different scenario IDs, scenario
+versions, or configuration hashes cannot be presented as one aggregate.
+
+The versioned JSON export has `report_schema_version: 1` and contains scenario
+metadata, selected run IDs, base and derived seeds, repetition indices,
+normalized configuration and hash, dependency and Git metadata, redacted raw
+observations with their classifications, per-run invariant and recovery
+metrics, aggregate metrics, sample counts, and known limitations. JSON uses
+sorted keys, stable run and observation ordering, and an explicit `null` for
+unavailable numeric values.
+
+The Markdown export contains an executive summary, hypothesis and scenario
+description, expected fault-injection schedule, reproducibility metadata,
+results and invariant tables, recovery metrics, interpretation boundaries, and
+the selected run IDs. It uses `Unavailable` for missing metrics and labels
+counts and sample sizes so observations are not presented as conclusions or
+statistical significance.
+
+Configuration, dataset, dependency, observation, and error metadata are
+recursively redacted for credential-bearing keys; credentials embedded in URI
+values are also removed. Reports are written atomically only below the
+explicit output directory supplied by the caller. This is output redaction,
+not a replacement for rotating a secret that was already persisted.
+
+Use the read-only CLI entry point with one or more persisted run IDs:
+
+```bash
+python -m rag_lab.cli report \
+  --run-id RUN_UUID_0 \
+  --run-id RUN_UUID_1 \
+  --output-dir ./reports
+```
+
+The command writes `experiment-f-nnn-vVERSION.json` and `.md` in that
+directory. Reports describe only the selected observations and cannot prove
+causality, exactly-once behavior, general population performance, or
+statistical significance. Recovery metrics remain unavailable unless explicit
+boolean recovery outcomes or valid monotonic latency observations were
+persisted.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
