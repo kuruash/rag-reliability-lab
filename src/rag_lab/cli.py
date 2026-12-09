@@ -3,7 +3,10 @@ import logging
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+
+from sqlalchemy.orm import Session
 
 from rag_lab.config import settings
 from rag_lab.db import SessionLocal
@@ -14,6 +17,12 @@ from rag_lab.experiments.reporting import ExperimentReporter, ReportError
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
 from rag_lab.object_cleanup import DocumentObjectReconciler
+from rag_lab.provisioning import (
+    ProvisioningError,
+    provision_external_identity,
+    reactivate_external_identity,
+    revoke_external_identity,
+)
 from rag_lab.reconciliation import QdrantReconciler, ReconciliationError
 from rag_lab.redis_streams import RedisStreamConsumer, RedisStreamPublisher, create_redis_client
 from rag_lab.storage_clients import create_storage_clients
@@ -35,6 +44,13 @@ def _positive_version(value: str) -> int:
     if version < 1:
         raise argparse.ArgumentTypeError("version must be a positive integer")
     return version
+
+
+def _tenant_id(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("tenant-id must be a valid UUID") from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,6 +85,29 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="explicit directory in which JSON and Markdown reports are written",
     )
+    provision = commands.add_parser(
+        "provision-user", help="provision one verified external identity into an existing tenant"
+    )
+    provision.add_argument("--issuer", required=True, help="exact verified JWT issuer URL")
+    provision.add_argument("--subject", required=True, help="exact verified JWT subject")
+    provision.add_argument("--tenant-id", required=True, type=_tenant_id)
+    provision.add_argument(
+        "--email",
+        required=True,
+        help="local metadata for the user; it is not used as the identity key",
+    )
+    provision.add_argument("--role", required=True, choices=("member", "admin"))
+    revoke = commands.add_parser(
+        "revoke-user", help="disable one external identity mapping without deleting its local user"
+    )
+    revoke.add_argument("--issuer", required=True, help="exact verified JWT issuer URL")
+    revoke.add_argument("--subject", required=True, help="exact verified JWT subject")
+    reactivate = commands.add_parser(
+        "reactivate-user", help="reactivate one revoked identity under its original tenant"
+    )
+    reactivate.add_argument("--issuer", required=True, help="exact verified JWT issuer URL")
+    reactivate.add_argument("--subject", required=True, help="exact verified JWT subject")
+    reactivate.add_argument("--tenant-id", required=True, type=_tenant_id)
     return parser
 
 
@@ -116,7 +155,101 @@ def main(argv: list[str] | None = None) -> int:
         return run_reconcile(dry_run=args.dry_run)
     if args.command == "report":
         return run_report(run_ids=args.run_id, output_dir=args.output_dir)
+    if args.command == "provision-user":
+        return run_provision_user(
+            issuer=args.issuer,
+            subject=args.subject,
+            tenant_id=args.tenant_id,
+            email=args.email,
+            role=args.role,
+        )
+    if args.command == "revoke-user":
+        return run_revoke_user(issuer=args.issuer, subject=args.subject)
+    if args.command == "reactivate-user":
+        return run_reactivate_user(
+            issuer=args.issuer,
+            subject=args.subject,
+            tenant_id=args.tenant_id,
+        )
     return 2
+
+
+def run_provision_user(
+    *,
+    issuer: str,
+    subject: str,
+    tenant_id: uuid.UUID,
+    email: str,
+    role: str,
+    session_factory: Callable[[], Session] = SessionLocal,
+) -> int:
+    try:
+        with session_factory() as session:
+            result = provision_external_identity(
+                session,
+                issuer=issuer,
+                subject=subject,
+                tenant_id=tenant_id,
+                email=email,
+                role=role,
+            )
+            session.commit()
+    except ProvisioningError as exc:
+        print(f"user provisioning failed: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"user provisioning {'created' if result.created else 'already present'}: "
+        f"user_id={result.user_id} tenant_id={result.tenant_id} role={role}"
+    )
+    return 0
+
+
+def run_revoke_user(
+    *,
+    issuer: str,
+    subject: str,
+    session_factory: Callable[[], Session] = SessionLocal,
+) -> int:
+    try:
+        with session_factory() as session:
+            result = revoke_external_identity(session, issuer=issuer, subject=subject)
+            session.commit()
+    except ProvisioningError as exc:
+        print(f"user revocation failed: {exc}", file=sys.stderr)
+        return 1
+    print(
+        "user revocation "
+        f"{'completed' if result.revoked else 'already inactive'}"
+        + (f": user_id={result.user_id}" if result.user_id is not None else "")
+    )
+    return 0
+
+
+def run_reactivate_user(
+    *,
+    issuer: str,
+    subject: str,
+    tenant_id: uuid.UUID,
+    session_factory: Callable[[], Session] = SessionLocal,
+) -> int:
+    try:
+        with session_factory() as session:
+            result = reactivate_external_identity(
+                session,
+                issuer=issuer,
+                subject=subject,
+                tenant_id=tenant_id,
+            )
+            session.commit()
+    except ProvisioningError as exc:
+        print(f"user reactivation failed: {exc}", file=sys.stderr)
+        return 1
+    print(
+        "user reactivation "
+        f"{'completed' if result.revoked else 'already active'}"
+        + (f": user_id={result.user_id}" if result.user_id is not None else "")
+    )
+    return 0
 
 
 def run_report(*, run_ids: list[uuid.UUID], output_dir: Path) -> int:

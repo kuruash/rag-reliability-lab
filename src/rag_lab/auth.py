@@ -148,7 +148,11 @@ def resolve_principal(session: Session, claims: dict[str, Any]) -> Principal:
     issuer = claims.get("iss")
     subject = claims.get("sub")
     user = session.scalar(
-        select(User).where(User.external_issuer == issuer, User.external_subject == subject)
+        select(User).where(
+            User.external_issuer == issuer,
+            User.external_subject == subject,
+            User.external_identity_status == "active",
+        )
     )
     if user is None:
         raise AuthorizationFailure("verified subject has no tenant membership")
