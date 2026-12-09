@@ -96,6 +96,33 @@ Changing ownership requires a separately reviewed administrative migration.
 Never run these commands with browser-supplied tenant IDs, roles, tokens, or
 credentials.
 
+### Operator-only tenant bootstrap
+
+Tenant creation is available only through the local operator CLI. It does not
+create a user, assign a role, enable signup, or add an HTTP endpoint. The
+operator must choose the UUID explicitly and provide a non-blank name:
+
+```bash
+uv run python -m rag_lab.cli create-tenant \
+  --tenant-id "EXPLICIT_TENANT_UUID" \
+  --name "Local E2E Development"
+```
+
+The command runs in one PostgreSQL transaction. An existing tenant ID or name
+is rejected, and database uniqueness constraints protect concurrent commands.
+To verify the result without exposing user credentials:
+
+```bash
+psql "$RAG_LAB_DATABASE_URL" \
+  -v tenant_id="EXPLICIT_TENANT_UUID" \
+  -c "SELECT id, name, created_at FROM tenants WHERE id = :'tenant_id'::uuid;"
+```
+
+For the dedicated Auth0 E2E database, set
+`RAG_LAB_DATABASE_URL` to the `rag_lab_e2e_dev` database before running the
+command. Provisioning an Auth0 identity remains a separate explicit operator
+step and is not performed by tenant creation.
+
 ## Planned Features
 
 ### Document management

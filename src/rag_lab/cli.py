@@ -26,6 +26,11 @@ from rag_lab.provisioning import (
 from rag_lab.reconciliation import QdrantReconciler, ReconciliationError
 from rag_lab.redis_streams import RedisStreamConsumer, RedisStreamPublisher, create_redis_client
 from rag_lab.storage_clients import create_storage_clients
+from rag_lab.tenant_bootstrap import (
+    TenantBootstrapError,
+    create_tenant,
+    validate_tenant_name,
+)
 from rag_lab.worker import IngestionWorker
 
 
@@ -51,6 +56,13 @@ def _tenant_id(value: str) -> uuid.UUID:
         return uuid.UUID(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("tenant-id must be a valid UUID") from exc
+
+
+def _tenant_name(value: str) -> str:
+    try:
+        return validate_tenant_name(value)
+    except TenantBootstrapError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -85,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="explicit directory in which JSON and Markdown reports are written",
     )
+    tenant = commands.add_parser(
+        "create-tenant", help="create one tenant using an explicit operator-supplied identity"
+    )
+    tenant.add_argument("--tenant-id", required=True, type=_tenant_id)
+    tenant.add_argument("--name", required=True, type=_tenant_name)
     provision = commands.add_parser(
         "provision-user", help="provision one verified external identity into an existing tenant"
     )
@@ -155,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_reconcile(dry_run=args.dry_run)
     if args.command == "report":
         return run_report(run_ids=args.run_id, output_dir=args.output_dir)
+    if args.command == "create-tenant":
+        return run_create_tenant(tenant_id=args.tenant_id, name=args.name)
     if args.command == "provision-user":
         return run_provision_user(
             issuer=args.issuer,
@@ -172,6 +191,23 @@ def main(argv: list[str] | None = None) -> int:
             tenant_id=args.tenant_id,
         )
     return 2
+
+
+def run_create_tenant(
+    *,
+    tenant_id: uuid.UUID,
+    name: str,
+    session_factory: Callable[[], Session] = SessionLocal,
+) -> int:
+    try:
+        with session_factory() as session:
+            with session.begin():
+                result = create_tenant(session, tenant_id=tenant_id, name=name)
+    except TenantBootstrapError as exc:
+        print(f"tenant creation failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"tenant created: tenant_id={result.tenant_id} name={result.name}")
+    return 0
 
 
 def run_provision_user(
