@@ -149,6 +149,25 @@ def test_production_rejects_non_https_jwks_configuration():
         )
 
 
+def test_cors_configuration_rejects_wildcards_and_http_production_origins():
+    with pytest.raises(ValueError, match="non-wildcard"):
+        Settings(cors_allowed_origins="*")
+    with pytest.raises(ValueError, match="HTTPS"):
+        Settings(
+            _env_file=None,
+            environment="production",
+            auth_mode="jwt",
+            cors_allowed_origins="http://localhost:5173",
+        )
+
+
+def test_cors_configuration_requires_the_bearer_request_contract():
+    with pytest.raises(ValueError, match="cors_allowed_methods"):
+        Settings(cors_allowed_methods="GET,POST")
+    with pytest.raises(ValueError, match="cors_allowed_headers"):
+        Settings(cors_allowed_headers="Content-Type")
+
+
 def test_missing_bearer_token_returns_401():
     config = Settings(
         environment="test",
