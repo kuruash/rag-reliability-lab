@@ -2,6 +2,7 @@ import hashlib
 import json
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -10,14 +11,18 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 import rag_lab.documents as documents_module
 from rag_lab import auth as auth_module
 from rag_lab import main as main_module
 from rag_lab.config import settings
 from rag_lab.db import get_session
-from rag_lab.documents import DEV_TENANT_ID
+from rag_lab.documents import (
+    DEV_TENANT_ID,
+    DocumentNameConflictError,
+    store_document_upload,
+)
 from rag_lab.models import (
     Document,
     DocumentVersion,
@@ -226,6 +231,122 @@ def test_authenticated_upload_ends_principal_lookup_transaction(
     assert document is not None
     assert document.tenant_id == tenant.id
     assert document.name == filename
+
+
+def test_deleted_filename_reuse_creates_a_new_document(upload_client, session: Session) -> None:
+    client, bucket = upload_client
+    filename = f"reusable-{uuid.uuid4()}.pdf"
+
+    first = client.post(
+        "/api/v1/documents",
+        files={"file": (filename, pdf_bytes(), "application/pdf")},
+    )
+    assert first.status_code == 202
+    first_id = uuid.UUID(first.json()["document_id"])
+
+    assert client.delete(f"/api/v1/documents/{first_id}").status_code == 204
+
+    second = client.post(
+        "/api/v1/documents",
+        files={"file": (filename, b"%PDF-1.7\nreplacement\n%%EOF", "application/pdf")},
+    )
+    assert second.status_code == 202
+    second_id = uuid.UUID(second.json()["document_id"])
+    assert second_id != first_id
+
+    old_document = session.get(Document, first_id)
+    new_document = session.get(Document, second_id)
+    assert old_document is not None and old_document.deleted_at is not None
+    assert new_document is not None and new_document.deleted_at is None
+    assert new_document.name == filename
+    assert old_document.tenant_id == new_document.tenant_id == DEV_TENANT_ID
+
+    object_storage = create_minio_client()
+    try:
+        old_object = object_storage.get_object(
+            Bucket=bucket, Key=f"documents/{first_id}/versions/1/source.pdf"
+        )
+        new_object = object_storage.get_object(
+            Bucket=bucket, Key=f"documents/{second_id}/versions/1/source.pdf"
+        )
+        assert old_object["Body"].read() == pdf_bytes()
+        assert new_object["Body"].read() == b"%PDF-1.7\nreplacement\n%%EOF"
+    finally:
+        old_object["Body"].close()
+        new_object["Body"].close()
+
+
+def test_different_tenants_can_use_the_same_filename(upload_client, database_engine) -> None:
+    _, bucket = upload_client
+    filename = f"shared-{uuid.uuid4()}.pdf"
+    with Session(database_engine) as session:
+        tenant_a = Tenant(name=f"filename-a-{uuid.uuid4()}")
+        tenant_b = Tenant(name=f"filename-b-{uuid.uuid4()}")
+        session.add_all([tenant_a, tenant_b])
+        session.commit()
+        tenant_a_id = tenant_a.id
+        tenant_b_id = tenant_b.id
+
+    storage = create_minio_client()
+    factory = sessionmaker(bind=database_engine, expire_on_commit=False)
+    try:
+        with factory() as first_session, factory() as second_session:
+            first = store_document_upload(
+                content=pdf_bytes(),
+                filename=filename,
+                content_type="application/pdf",
+                tenant_id=tenant_a_id,
+                session=first_session,
+                object_storage=storage,
+            )
+            second = store_document_upload(
+                content=pdf_bytes(),
+                filename=filename,
+                content_type="application/pdf",
+                tenant_id=tenant_b_id,
+                session=second_session,
+                object_storage=storage,
+            )
+    finally:
+        storage.close()
+
+    assert first.document_id != second.document_id
+
+
+def test_concurrent_active_filename_uploads_allow_only_one(database_engine, monkeypatch) -> None:
+    bucket = f"rag-lab-concurrent-name-{uuid.uuid4().hex}"
+    monkeypatch.setattr(settings, "minio_bucket", bucket)
+    filename = f"concurrent-{uuid.uuid4()}.pdf"
+    with Session(database_engine) as session:
+        tenant = Tenant(name=f"concurrent-name-{uuid.uuid4()}")
+        session.add(tenant)
+        session.commit()
+        tenant_id = tenant.id
+
+    factory = sessionmaker(bind=database_engine, expire_on_commit=False)
+
+    def upload() -> str:
+        storage = create_minio_client()
+        try:
+            with factory() as session:
+                store_document_upload(
+                    content=pdf_bytes(),
+                    filename=filename,
+                    content_type="application/pdf",
+                    tenant_id=tenant_id,
+                    session=session,
+                    object_storage=storage,
+                )
+            return "created"
+        except DocumentNameConflictError:
+            return "conflict"
+        finally:
+            storage.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(lambda _: upload(), range(2)))
+
+    assert sorted(outcomes) == ["conflict", "created"]
 
 
 def test_duplicate_database_write_cleans_up_uploaded_object(upload_client) -> None:
