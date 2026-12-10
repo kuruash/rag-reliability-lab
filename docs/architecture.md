@@ -486,6 +486,12 @@ The endpoint uses the seeded development identity until authentication is
 implemented. Other request schemas, pagination, concurrency preconditions, and
 exact deletion semantics will be finalized during implementation.
 
+Document filenames are unique only among non-deleted documents within a
+tenant. A successful upload after soft deletion creates a new document ID and
+its own version, job, outbox event, MinIO object key, and Qdrant point IDs; it
+does not restore the tombstoned row. PostgreSQL enforces this with the partial
+unique index `uq_documents_active_tenant_name` over `deleted_at IS NULL`.
+
 ## 9. Reliability invariants
 
 The initial mandatory invariants are:

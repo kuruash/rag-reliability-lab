@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -143,7 +144,13 @@ class Document(TimestampMixin, Base):
             "active_version IS NULL OR active_version >= 1",
             name="ck_documents_active_version_positive",
         ),
-        UniqueConstraint("tenant_id", "name", name="uq_documents_tenant_name"),
+        Index(
+            "uq_documents_active_tenant_name",
+            "tenant_id",
+            "name",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
         Index("ix_documents_tenant_id", "tenant_id"),
         Index("ix_documents_tenant_deleted_at", "tenant_id", "deleted_at"),
     )
