@@ -295,22 +295,21 @@ async def update_document(
         if object_storage is not None:
             object_storage.close()
 
-    with session.begin():
-        version_record = session.get(
-            DocumentVersion, (stored_version.document_id, stored_version.version)
-        )
-        if version_record is None:
-            raise HTTPException(status_code=500, detail="replacement version was not persisted")
-        response = DocumentUpdateResponse(
-            document_id=stored_version.document_id,
-            version=version_record.version,
-            status=version_record.status,
-            job_id=stored_version.job_id,
-            object_key=version_record.object_key,
-            sha256=version_record.sha256,
-            created_at=version_record.created_at,
-            updated_at=version_record.updated_at,
-        )
+    version_record = session.get(
+        DocumentVersion, (stored_version.document_id, stored_version.version)
+    )
+    if version_record is None:
+        raise HTTPException(status_code=500, detail="replacement version was not persisted")
+    response = DocumentUpdateResponse(
+        document_id=stored_version.document_id,
+        version=version_record.version,
+        status=version_record.status,
+        job_id=stored_version.job_id,
+        object_key=version_record.object_key,
+        sha256=version_record.sha256,
+        created_at=version_record.created_at,
+        updated_at=version_record.updated_at,
+    )
     return response
 
 
