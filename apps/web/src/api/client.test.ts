@@ -28,6 +28,19 @@ describe("ApiClient", () => {
     expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
   });
 
+  it("binds the native fetch used by job polling to globalThis", async () => {
+    const nativeFetch = vi.fn(function (this: unknown) {
+      expect(this).toBe(globalThis);
+      return Promise.resolve(new Response(JSON.stringify({ status: "completed" }), { status: 200 }));
+    });
+    vi.stubGlobal("fetch", nativeFetch);
+    try {
+      await expect(new ApiClient().getJob("job-1")).resolves.toEqual({ status: "completed" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("turns FastAPI error details into ApiError", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ detail: "document not found" }), { status: 404 }));
     await expect(new ApiClient({ fetchImpl }).getDocument("missing")).rejects.toMatchObject({ status: 404, message: "document not found" });
