@@ -1,14 +1,19 @@
 import hashlib
+import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import rag_lab.documents as documents_module
+from rag_lab import auth as auth_module
 from rag_lab import main as main_module
 from rag_lab.config import settings
 from rag_lab.db import get_session
@@ -157,6 +162,70 @@ def test_upload_uses_trusted_development_tenant(upload_client, session: Session)
     assert document is not None
     assert document.tenant_id == DEV_TENANT_ID
     assert document.tenant_id != supplied_tenant_id
+
+
+def test_authenticated_upload_ends_principal_lookup_transaction(
+    upload_client, session: Session, monkeypatch
+) -> None:
+    client, _ = upload_client
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    issuer = "https://issuer.upload-auth-it.example"
+    audience = "rag-lab-api"
+    key = {
+        **json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key())),
+        "kid": "upload-test-key",
+        "alg": "RS256",
+        "use": "sig",
+    }
+    monkeypatch.setattr(
+        auth_module._jwks_cache,
+        "_fetch",
+        lambda url, timeout: {"upload-test-key": key},
+    )
+    monkeypatch.setattr(settings, "environment", "test")
+    monkeypatch.setattr(settings, "auth_mode", "jwt")
+    monkeypatch.setattr(settings, "auth_issuer", issuer)
+    monkeypatch.setattr(settings, "auth_audience", audience)
+    monkeypatch.setattr(settings, "auth_jwks_url", "https://issuer.upload-auth-it.example/jwks")
+
+    tenant = Tenant(name=f"authenticated-upload-{uuid.uuid4()}")
+    subject = f"subject-{uuid.uuid4()}"
+    session.add(
+        User(
+            tenant=tenant,
+            email=f"upload-{uuid.uuid4()}@example.invalid",
+            role="member",
+            external_issuer=issuer,
+            external_subject=subject,
+            external_identity_status="active",
+        )
+    )
+    session.commit()
+
+    token = jwt.encode(
+        {
+            "iss": issuer,
+            "aud": audience,
+            "sub": subject,
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 300,
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "upload-test-key"},
+    )
+    filename = f"authenticated-{uuid.uuid4()}.pdf"
+    response = client.post(
+        "/api/v1/documents",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": (filename, pdf_bytes(), "application/pdf")},
+    )
+
+    assert response.status_code == 202
+    document = session.get(Document, uuid.UUID(response.json()["document_id"]))
+    assert document is not None
+    assert document.tenant_id == tenant.id
+    assert document.name == filename
 
 
 def test_duplicate_database_write_cleans_up_uploaded_object(upload_client) -> None:

@@ -178,7 +178,7 @@ _bearer = HTTPBearer(auto_error=False)
 
 def _resolve_request_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),  # noqa: B008
-    session: Session = Depends(get_session),  # noqa: B008
+    session: Session = Depends(get_session, use_cache=False),  # noqa: B008
     config: Settings = settings,
 ) -> Principal:
     """Resolve a request principal using the supplied application settings."""
@@ -207,7 +207,7 @@ def _resolve_request_principal(
 
 def get_current_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),  # noqa: B008
-    session: Session = Depends(get_session),  # noqa: B008
+    session: Session = Depends(get_session, use_cache=False),  # noqa: B008
 ) -> Principal:
     """FastAPI dependency that resolves a trusted principal."""
     return _resolve_request_principal(credentials, session, settings)
