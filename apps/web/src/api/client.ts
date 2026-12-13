@@ -1,6 +1,7 @@
 import type {
   ChatRequest,
   ChatResponse,
+  DocumentListResponse,
   DocumentResponse,
   DocumentUpdateResponse,
   DocumentUploadResponse,
@@ -44,6 +45,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
+}
+
+const jobStatuses = new Set(["pending", "processing", "retry_pending", "completed", "failed", "canceled"]);
+
+function parseDocumentListResponse(value: unknown): DocumentListResponse {
+  if (!isRecord(value) || !Array.isArray(value.items) || !isNullableString(value.next_cursor)) {
+    throw new ApiError("Invalid document list response", 0);
+  }
+  if (!value.items.every((item) => (
+    isRecord(item)
+    && typeof item.document_id === "string"
+    && typeof item.name === "string"
+    && Number.isInteger(item.desired_version)
+    && (item.active_version === null || Number.isInteger(item.active_version))
+    && ["current", "pending", "update_pending"].includes(String(item.update_status))
+    && (item.indexing_status === null || jobStatuses.has(String(item.indexing_status)))
+    && (item.job_id === null || typeof item.job_id === "string")
+    && typeof item.created_at === "string"
+    && typeof item.updated_at === "string"
+  ))) {
+    throw new ApiError("Invalid document list response", 0);
+  }
+  return value as unknown as DocumentListResponse;
 }
 
 function parseSearchResponse(value: unknown): SearchResponse {
@@ -115,6 +139,17 @@ export class ApiClient {
 
   getDocument(documentId: string, signal?: AbortSignal): Promise<DocumentResponse> {
     return this.request<DocumentResponse>(`/api/v1/documents/${encodeURIComponent(documentId)}`, { signal });
+  }
+
+  async listDocuments(
+    options: { limit?: number; cursor?: string; signal?: AbortSignal } = {},
+  ): Promise<DocumentListResponse> {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.cursor !== undefined) query.set("cursor", options.cursor);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    const response = await this.request<unknown>(`/api/v1/documents${suffix}`, { signal: options.signal });
+    return parseDocumentListResponse(response);
   }
 
   replaceDocument(
