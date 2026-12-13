@@ -299,6 +299,42 @@ This proves the real publication ordering boundary for the tested worker
 processes. It does not establish arbitrary process-crash behavior or
 transactional cleanup across PostgreSQL, Redis, MinIO, and Qdrant.
 
+## F-004 partial indexing and worker failure
+
+Milestone 7 provides an executable `F004PartialIndexingExecutor` for the
+existing `ExperimentRunner`. It creates a run-scoped multi-page PDF and sends
+its real outbox event through Redis to an ingestion worker. The experiment
+sets a small real Qdrant batch size and wraps the Qdrant client only at the
+experiment boundary. The wrapper performs the first real Qdrant upsert and
+then raises a controlled Python exception at
+`after_first_real_qdrant_batch`.
+
+This is an exception-based fault model, not a worker-process termination. The
+production worker catches the failure, leaves the Redis message pending, and
+records `RETRY_PENDING` with the failure visible in PostgreSQL. Before
+recovery, Qdrant contains a nonzero incomplete subset, but no complete index
+manifest exists, the version remains pending and inactive, retrieval returns
+no evidence, and Chat returns `insufficient_evidence` without calling its
+provider.
+
+Recovery uses the existing worker mechanism: the retry becomes eligible, the
+pending Redis message is reclaimed by the consumer group, and a real worker
+reruns the production coordinator against the same Qdrant collection. Stable
+point IDs make the retry idempotent. The executor verifies the complete
+manifest, active version, job attempt count, exact logical point count, and
+post-recovery retrieval and grounded Chat result. Cleanup removes only the
+run-scoped MinIO bucket, Redis stream, and Qdrant collection.
+
+Focused execution:
+
+```bash
+pytest -q tests/unit/test_f004_executor.py tests/integration/test_experiment_f004.py
+```
+
+The experiment demonstrates safe recovery from a controlled exception after a
+partial write. It does not claim arbitrary process-crash recovery; a separate
+multi-process termination harness would be required for that fault model.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
@@ -335,10 +371,10 @@ deletion failures (`tests/integration/test_reconciliation.py`).
 | INV-01 | `test_out_of_order_completion_cannot_publish_older_version`; reconciliation publication-lock test |
 | INV-02 | `test_full_async_lifecycle_and_stale_vector_visibility` |
 | INV-03 | `test_duplicate_event_delivery_has_one_logical_outcome`; outbox-delivery recovery test |
-| INV-04 | `test_partial_worker_indexing_recovers_without_activation`; coordinator partial-index test |
+| INV-04 | `test_partial_worker_indexing_recovers_without_activation`; `test_f004_repeated_partial_indexing_recovers_safely`; coordinator partial-index test |
 | INV-05 | `test_reconciler_and_retrieval_share_deletion_boundary`; search/chat final-checkpoint race tests |
 | INV-06 | Existing tenant-filter and authorization integration tests |
-| INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable` |
+| INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable`; `test_f004_repeated_partial_indexing_recovers_safely` |
 
 The dedicated adversarial matrix and limitations are maintained in
 `docs/security-testing.md` and exercised by `make security-test`.
