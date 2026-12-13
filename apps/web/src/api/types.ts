@@ -30,6 +30,23 @@ export interface DocumentResponse {
   update_status: "current" | "pending" | "update_pending" | "deleted";
 }
 
+export interface DocumentListItemResponse {
+  document_id: UUID;
+  name: string;
+  desired_version: number;
+  active_version: number | null;
+  update_status: "current" | "pending" | "update_pending";
+  indexing_status: JobStatus | null;
+  job_id: UUID | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentListResponse {
+  items: DocumentListItemResponse[];
+  next_cursor: string | null;
+}
+
 export interface DocumentVersionResponse {
   document_id: UUID;
   version: number;

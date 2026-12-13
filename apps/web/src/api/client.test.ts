@@ -2,6 +2,29 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./client";
 
 describe("ApiClient", () => {
+  it("lists tenant-scoped documents with the opaque pagination cursor", async () => {
+    const response = {
+      items: [{
+        document_id: "document-1", name: "policy.pdf", desired_version: 2, active_version: 1,
+        update_status: "update_pending", indexing_status: "processing", job_id: "job-2",
+        created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-02T00:00:00Z",
+      }],
+      next_cursor: "opaque-cursor",
+    };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(response), { status: 200 }));
+    const client = new ApiClient({ baseUrl: "http://api.test", fetchImpl });
+    await expect(client.listDocuments({ limit: 1, cursor: "previous-cursor" })).resolves.toEqual(response);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://api.test/api/v1/documents?limit=1&cursor=previous-cursor",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("rejects malformed document list response shapes", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ items: [{}], next_cursor: null }), { status: 200 }));
+    await expect(new ApiClient({ fetchImpl }).listDocuments()).rejects.toMatchObject({ message: "Invalid document list response", status: 0 });
+  });
+
   it("sends the injected bearer token and typed JSON payload", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ evidence: [], reason: null }), { status: 200 }));
     const client = new ApiClient({ baseUrl: "http://api.test/", accessTokenProvider: () => "test-token", fetchImpl });
