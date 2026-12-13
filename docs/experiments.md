@@ -265,6 +265,40 @@ physical cleanup is transactional with PostgreSQL, that arbitrary process
 crashes are safe, or that retrieval is linearizable after a commit occurring
 after its final validation checkpoint.
 
+## F-003 out-of-order version completion
+
+Milestone 7 provides an executable `F003OutOfOrderCompletionExecutor` for the
+existing `ExperimentRunner`. It creates two versions of one document and
+publishes only their run-scoped outbox events to Redis. Two real ingestion
+workers then process the events concurrently.
+
+The version-1 worker is paused at the deterministic
+`pause_version_1_before_publication` boundary, after its Qdrant indexing and
+manifest verification but before the production `publish_version` call. The
+version-2 worker is allowed to finish first, so version 2 becomes active. The
+version-1 worker is then released and invokes the real publication guard. The
+guard rejects it because version 1 is no longer the document's desired
+version; the worker records a terminal publication failure. Retrieval is
+validated through the production PostgreSQL/Qdrant path and must return only
+version-2 evidence.
+
+The executor uses a local deterministic embedding provider, synchronization
+events rather than sleeps, and run-scoped PostgreSQL, MinIO, Redis, and Qdrant
+resources. Cleanup removes the experiment-owned bucket, stream, and
+collection. Persisted observations include completion order, the attempted and
+rejected stale publication, the active version while the older job is paused,
+the final active version, worker outcomes, retrieved versions, and INV-01.
+
+Focused execution:
+
+```bash
+pytest -q tests/unit/test_f003_executor.py tests/integration/test_experiment_f003.py
+```
+
+This proves the real publication ordering boundary for the tested worker
+processes. It does not establish arbitrary process-crash behavior or
+transactional cleanup across PostgreSQL, Redis, MinIO, and Qdrant.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
