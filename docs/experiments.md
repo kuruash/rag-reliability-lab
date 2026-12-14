@@ -335,6 +335,41 @@ The experiment demonstrates safe recovery from a controlled exception after a
 partial write. It does not claim arbitrary process-crash recovery; a separate
 multi-process termination harness would be required for that fault model.
 
+## F-005 deletion during retrieval and Chat
+
+Milestone 7 provides an executable `F005DeletionRaceExecutor` for the existing
+`ExperimentRunner`. It creates three tenant-scoped documents through the real
+MinIO upload and ingestion coordinator path, then verifies that each becomes
+searchable in a run-scoped Qdrant collection.
+
+Case A deletes one document through the production `delete_document` service and
+commits the PostgreSQL tombstone before starting new retrieval and Chat
+requests. Retrieval returns no evidence and Chat returns
+`insufficient_evidence` without calling its provider. A search using a second
+tenant identity also returns no evidence, exercising the tenant filter.
+
+Case B pauses retrieval after candidate evidence has been selected and before
+its final PostgreSQL validation checkpoint. The executor commits deletion using
+another session, releases the barrier, and verifies that the final retrieval
+result contains no evidence. It separately pauses Chat while the deterministic
+provider is generating, commits deletion, and releases generation. Chat then
+returns `abstained` with no citations because its post-generation validation
+rejects the invalidated context.
+
+The experiment records the PostgreSQL commit boundary, candidate visibility,
+fresh-request behavior, in-flight behavior, provider calls, and citation
+counts. It measures the documented read-time guarantee: deletion is effective
+after its PostgreSQL commit, while an external provider may already have
+received context before Chat abstains. It does not claim strict
+linearizability after the final validation checkpoint or cancellation of an
+already-running external LLM request.
+
+Focused execution:
+
+```bash
+pytest -q tests/unit/test_f005_executor.py tests/integration/test_experiment_f005.py
+```
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
@@ -372,7 +407,7 @@ deletion failures (`tests/integration/test_reconciliation.py`).
 | INV-02 | `test_full_async_lifecycle_and_stale_vector_visibility` |
 | INV-03 | `test_duplicate_event_delivery_has_one_logical_outcome`; outbox-delivery recovery test |
 | INV-04 | `test_partial_worker_indexing_recovers_without_activation`; `test_f004_repeated_partial_indexing_recovers_safely`; coordinator partial-index test |
-| INV-05 | `test_reconciler_and_retrieval_share_deletion_boundary`; search/chat final-checkpoint race tests |
+| INV-05 | `test_f005_repeated_deletion_race_preserves_visibility_boundary`; `test_reconciler_and_retrieval_share_deletion_boundary`; search/chat final-checkpoint race tests |
 | INV-06 | Existing tenant-filter and authorization integration tests |
 | INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable`; `test_f004_repeated_partial_indexing_recovers_safely` |
 
