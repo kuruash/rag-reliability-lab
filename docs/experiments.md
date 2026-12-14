@@ -370,6 +370,32 @@ Focused execution:
 pytest -q tests/unit/test_f005_executor.py tests/integration/test_experiment_f005.py
 ```
 
+## F-006 transactional-outbox publication failure and recovery
+
+F-006 executes two deterministic dispatcher faults against run-scoped
+PostgreSQL, Redis, MinIO, and Qdrant resources. The document uploads create
+their job and outbox rows through `store_document_upload`; the dispatcher and
+worker are then exercised without manually fabricating a successful indexed
+state.
+
+Case A raises a controlled Python exception before the real Redis `XADD`.
+The committed outbox row remains unpublished, retains its failure, and is
+made retry-eligible through the existing dispatcher retry state. A normal
+dispatcher retry publishes the event, and the real worker indexes and
+publishes the version.
+
+Case B allows the real `XADD` to succeed and raises once immediately before
+the dispatcher records `published_at`. The retry publishes the same durable
+event identity a second time. The worker consumes both deliveries; the first
+completes the job and the second is acknowledged as already completed. The
+experiment verifies stable job/event identity, one logical point per chunk,
+active publication, and authorized retrieval evidence.
+
+These are controlled Python exception injections, not arbitrary process
+termination tests. The experiment therefore proves transactional-outbox
+durability and at-least-once recovery at these boundaries, but does not claim
+resilience to a process being killed at every instruction boundary.
+
 ## Failure-point inventory
 
 | Boundary | Injection or observation | Recovery assertion |
@@ -409,7 +435,7 @@ deletion failures (`tests/integration/test_reconciliation.py`).
 | INV-04 | `test_partial_worker_indexing_recovers_without_activation`; `test_f004_repeated_partial_indexing_recovers_safely`; coordinator partial-index test |
 | INV-05 | `test_f005_repeated_deletion_race_preserves_visibility_boundary`; `test_reconciler_and_retrieval_share_deletion_boundary`; search/chat final-checkpoint race tests |
 | INV-06 | Existing tenant-filter and authorization integration tests |
-| INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable`; `test_f004_repeated_partial_indexing_recovers_safely` |
+| INV-07 | `test_outbox_survives_delivery_failures_after_database_commit`; `test_publish_then_ack_failure_is_recoverable`; `test_f004_repeated_partial_indexing_recovers_safely`; `test_f006_repeated_outbox_failure_recovers_and_is_idempotent` |
 
 The dedicated adversarial matrix and limitations are maintained in
 `docs/security-testing.md` and exercised by `make security-test`.
