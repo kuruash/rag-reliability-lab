@@ -25,6 +25,7 @@ class ExperimentEnvironmentError(ValueError):
 
 MAX_REPETITIONS = 1000
 SEED_DERIVATION_VERSION = "sha256-v1"
+EXECUTION_MODES = frozenset({"control", "fault"})
 
 
 def derive_trial_seed(
@@ -200,6 +201,7 @@ class ExperimentRunner:
         git_commit: str | None = None,
         git_dirty: bool | None = None,
         base_seed: int | None = None,
+        mode: str | None = None,
     ) -> ExperimentRunResult:
         scenario = self._registry.get(scenario_id)
         try:
@@ -209,6 +211,15 @@ class ExperimentRunner:
                 f"no executor is registered for {scenario.scenario_id}"
             ) from exc
         normalized_configuration = self._configuration(configuration)
+        configured_mode = normalized_configuration.get("execution_mode", mode or "fault")
+        if configured_mode not in EXECUTION_MODES:
+            raise ExperimentEnvironmentError("mode must be 'control' or 'fault'")
+        if mode is not None and configured_mode != mode:
+            raise ExperimentEnvironmentError(
+                "configuration execution_mode does not match the requested mode"
+            )
+        if mode is not None:
+            normalized_configuration["execution_mode"] = mode
         normalized_dependencies = self._metadata(dependency_metadata)
         if git_commit is None or git_dirty is None:
             detected_commit, detected_dirty = collect_git_metadata()
@@ -285,6 +296,7 @@ class ExperimentRunner:
         dataset_metadata: Mapping[str, Any] | None = None,
         dependency_metadata: Mapping[str, Any] | None = None,
         fail_fast: bool = True,
+        mode: str | None = None,
     ) -> RepeatedExperimentResult:
         """Run independently persisted trials with deterministic derived seeds."""
 
@@ -295,6 +307,15 @@ class ExperimentRunner:
         if not isinstance(fail_fast, bool):
             raise ExperimentPersistenceError("fail_fast must be a boolean")
         normalized_configuration = self._configuration(configuration)
+        configured_mode = normalized_configuration.get("execution_mode", mode or "fault")
+        if configured_mode not in EXECUTION_MODES:
+            raise ExperimentEnvironmentError("mode must be 'control' or 'fault'")
+        if mode is not None and configured_mode != mode:
+            raise ExperimentEnvironmentError(
+                "configuration execution_mode does not match the requested mode"
+            )
+        if mode is not None:
+            normalized_configuration["execution_mode"] = mode
         normalized_dependencies = self._metadata(dependency_metadata)
         scenario = self._registry.get(scenario_id)
         normalized_dependencies["experiment_runner"] = {
@@ -305,6 +326,8 @@ class ExperimentRunner:
             "repetitions": repetitions,
             "fail_fast": fail_fast,
         }
+        if mode is not None:
+            normalized_dependencies["experiment_runner"]["mode"] = mode
         git_commit, git_dirty = collect_git_metadata()
         results: list[ExperimentRunResult] = []
         stopped_early = False
@@ -324,6 +347,7 @@ class ExperimentRunner:
                 dependency_metadata=normalized_dependencies,
                 git_commit=git_commit,
                 git_dirty=git_dirty,
+                mode=mode,
             )
             results.append(result)
             if fail_fast and result.run.status != "completed":

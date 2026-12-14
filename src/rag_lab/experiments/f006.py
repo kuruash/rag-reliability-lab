@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from rag_lab.config import Settings
-from rag_lab.dispatcher import OutboxDispatcher
+from rag_lab.dispatcher import DispatchReport, OutboxDispatcher
 from rag_lab.documents import store_document_upload
 from rag_lab.experiments.runner import ExperimentContext, ObservationDraft, ScenarioResult
 from rag_lab.indexing import IndexConfiguration
@@ -125,6 +125,10 @@ class F006OutboxRecoveryExecutor:
         self._resources: dict[uuid.UUID, list[Any]] = {}
 
     def execute(self, context: ExperimentContext) -> ScenarioResult:
+        mode = context.configuration.get("execution_mode", "fault")
+        if mode not in {"control", "fault"}:
+            raise ValueError("F-006 execution_mode must be control or fault")
+        fault_mode = mode == "fault"
         ids = context.resource_isolation
         config = self._settings.model_copy(
             update={
@@ -159,25 +163,38 @@ class F006OutboxRecoveryExecutor:
             self._prioritize_outbox(after[2], datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC))
             publisher = RedisStreamPublisher(redis_client, config)
 
-            failed_before = FailBeforePublish(publisher)
+            failed_before = FailBeforePublish(publisher) if fault_mode else None
             before_dispatch = OutboxDispatcher(
-                session_factory=factory, publisher=failed_before, config=config
+                session_factory=factory, publisher=failed_before or publisher, config=config
             ).dispatch_once()
             before_state = self._outbox_job_state(before[2])
-            self._make_outbox_retryable(before[2])
-            recovered_before = OutboxDispatcher(
-                session_factory=factory, publisher=publisher, config=config
-            ).dispatch_once()
+            if fault_mode:
+                self._make_outbox_retryable(before[2])
+            recovered_before = (
+                OutboxDispatcher(
+                    session_factory=factory, publisher=publisher, config=config
+                ).dispatch_once()
+                if fault_mode
+                else DispatchReport(claimed=0, published=0, failed=0)
+            )
             before_worker = self._make_worker(config, object_storage, qdrant, redis_client, factory)
             before_worker_report = before_worker.run_once()
             before_recovered = self._job_status(before[2]) == JobStatus.COMPLETED
 
-            after_fault_publisher = FailAfterPublishAck(publisher)
-            failed_after = AcknowledgeFailureDispatcher(
-                session_factory=factory, publisher=after_fault_publisher, config=config
-            ).dispatch_once()
+            after_fault_publisher = FailAfterPublishAck(publisher) if fault_mode else None
+            after_dispatcher = (
+                AcknowledgeFailureDispatcher(
+                    session_factory=factory,
+                    publisher=after_fault_publisher,
+                    config=config,
+                )
+                if fault_mode
+                else OutboxDispatcher(session_factory=factory, publisher=publisher, config=config)
+            )
+            failed_after = after_dispatcher.dispatch_once()
             after_state = self._outbox_job_state(after[2])
-            self._make_outbox_retryable(after[2])
+            if fault_mode:
+                self._make_outbox_retryable(after[2])
             recovered_after = OutboxDispatcher(
                 session_factory=factory, publisher=publisher, config=config
             ).dispatch_once()
@@ -221,31 +238,47 @@ class F006OutboxRecoveryExecutor:
                 and after_state[1] is not None
                 and recovered_after.published == 1
             )
-            duplicate_delivery = (
-                after_fault_publisher.calls == 1
+            duplicate_delivery = fault_mode and (
+                after_fault_publisher is not None
+                and after_fault_publisher.calls == 1
                 and after_first_report.completed == 1
                 and after_second_report.acknowledged == 1
             )
-            passed = evaluate_f006(
-                before_published=before_state[0] is not None,
-                before_retryable=before_state[1] is not None and before_state[3] is not None,
-                before_job_preserved=before_state[2] == JobStatus.PENDING,
-                before_recovered=before_ok and before_recovered,
-                after_retryable=after_state[1] is not None and after_state[3] is not None,
-                after_duplicate_delivery=after_ok and duplicate_delivery,
-                after_recovered=after_recovered,
-                unique_chunks=unique_chunks,
-                evidence_count=len(evidence.evidence),
-                active_versions=active_versions,
+            if fault_mode:
+                passed = evaluate_f006(
+                    before_published=before_state[0] is not None,
+                    before_retryable=before_state[1] is not None and before_state[3] is not None,
+                    before_job_preserved=before_state[2] == JobStatus.PENDING,
+                    before_recovered=before_ok and before_recovered,
+                    after_retryable=after_state[1] is not None and after_state[3] is not None,
+                    after_duplicate_delivery=after_ok and duplicate_delivery,
+                    after_recovered=after_recovered,
+                    unique_chunks=unique_chunks,
+                    evidence_count=len(evidence.evidence),
+                    active_versions=active_versions,
+                )
+            else:
+                passed = (
+                    before_dispatch.published == 1
+                    and recovered_before.published == 0
+                    and failed_after.published == 1
+                    and after_first_report.completed == 1
+                    and after_second_report.read == 0
+                    and unique_chunks == 2
+                    and len(evidence.evidence) > 0
+                    and active_versions == (1, 1)
+                )
+            fault_confirmed = (
+                fault_mode and before_dispatch.failed == 1 and failed_after.failed == 1
             )
             return ScenarioResult(
                 passed=passed,
                 observations=(
                     ObservationDraft(
                         "case_a_fault",
-                        True,
+                        fault_mode,
                         "fault_injection",
-                        invariant_id="INV-07",
+                        invariant_id="INV-07" if fault_mode else None,
                         detail={
                             "fault_type": "controlled_exception",
                             "boundary": FAULT_BEFORE,
@@ -278,11 +311,18 @@ class F006OutboxRecoveryExecutor:
                         "fault_injection",
                     ),
                     ObservationDraft("case_a_recovered", before_recovered, "recovery"),
+                    ObservationDraft("execution_mode", mode, "setup"),
+                    ObservationDraft(
+                        "fault_injection_confirmed",
+                        fault_confirmed,
+                        "fault_injection",
+                        detail={"category": "injected_fault"},
+                    ),
                     ObservationDraft(
                         "case_b_fault",
-                        True,
+                        fault_mode,
                         "fault_injection",
-                        invariant_id="INV-07",
+                        invariant_id="INV-07" if fault_mode else None,
                         detail={
                             "fault_type": "controlled_exception",
                             "boundary": FAULT_AFTER,
@@ -335,13 +375,13 @@ class F006OutboxRecoveryExecutor:
                     ),
                     ObservationDraft(
                         "outbox_recovery_invariant_passed",
-                        passed,
+                        passed if fault_mode else None,
                         "verification",
                         invariant_id="INV-07",
                     ),
                     ObservationDraft(
                         "duplicate_delivery_invariant_passed",
-                        passed,
+                        passed if fault_mode else None,
                         "verification",
                         invariant_id="INV-03",
                     ),

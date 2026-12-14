@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from rag_lab.experiments.comparison import build_comparison
 from rag_lab.experiments.metrics import (
     AggregateMetrics,
     ExperimentMetrics,
@@ -251,10 +252,100 @@ class ExperimentReporter:
             + "\n"
         )
 
+    def comparison_json_text(self, run_ids: Iterable[UUID]) -> str:
+        """Return a control-versus-fault report with raw runs included."""
+
+        return (
+            json.dumps(
+                self.build_comparison_report(run_ids), ensure_ascii=False, indent=2, sort_keys=True
+            )
+            + "\n"
+        )
+
+    def build_comparison_report(self, run_ids: Iterable[UUID]) -> dict[str, Any]:
+        selected_ids = tuple(sorted(set(run_ids), key=str))
+        comparison = build_comparison(self._persistence, selected_ids)
+        runs = tuple(self._persistence.get_run(run_id) for run_id in selected_ids)
+        scenario = self._registry.get(runs[0].scenario_id)
+        metrics = {run.id: self._metrics.extract_run(run.id) for run in runs}
+        return {
+            **comparison,
+            "scenario": {
+                "id": scenario.scenario_id,
+                "version": scenario.version,
+                "description": scenario.description,
+                "invariants": [
+                    {"id": item.invariant_id, "assertion": item.assertion}
+                    for item in scenario.invariant_mappings
+                ],
+            },
+            "runs": [self._run_payload(run, metrics[run.id]) for run in runs],
+        }
+
+    def comparison_markdown_text(self, run_ids: Iterable[UUID]) -> str:
+        """Return a Markdown control-versus-fault report."""
+
+        report = self.build_comparison_report(run_ids)
+        lines = [
+            f"# Control versus fault comparison: {report['scenario_id']}",
+            "",
+            "Descriptive comparison of persisted runs; no scenario was rerun.",
+            "",
+            "| Mode | Samples | Completed | Failures | Fault confirmed |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for mode, summary in sorted(report["modes"].items()):
+            lines.append(
+                f"| `{mode}` | {summary['sample_size']} | {summary['completed_count']} | "
+                f"{summary['failure_count']} | {summary['fault_confirmed_count']} |"
+            )
+        lines.extend(["", "## Metrics", "", "| Metric | Control | Fault |", "| --- | --- | --- |"])
+        names = sorted(
+            {name for summary in report["modes"].values() for name in summary["metrics"]}
+        )
+        for name in names:
+            values = []
+            for mode in ("control", "fault"):
+                item = report["modes"].get(mode, {}).get("metrics", {}).get(name)
+                values.append(
+                    "Unavailable"
+                    if item is None
+                    else (
+                        f"n={item['sample_count']}, mean={item['mean']:.6g}, "
+                        f"median={item['median']:.6g}"
+                    )
+                )
+            lines.append(f"| `{name}` | {values[0]} | {values[1]} |")
+        lines.extend(["", "## Limitations", ""])
+        lines.extend(f"- {item}" for item in report["limitations"])
+        lines.extend(["", "## Raw run IDs", ""])
+        lines.extend(f"- `{run_id}`" for run_id in report["raw_run_ids"])
+        return "\n".join(lines) + "\n"
+
     def markdown_text(self, run_ids: Iterable[UUID]) -> str:
         """Return a publication-oriented Markdown report for selected runs."""
 
         return self._markdown_document(self.build_report(run_ids))
+
+    def write_comparison_reports(
+        self, run_ids: Iterable[UUID], output_dir: Path
+    ) -> tuple[Path, Path]:
+        """Atomically write a control-versus-fault JSON and Markdown pair."""
+
+        destination = Path(output_dir).expanduser().resolve()
+        try:
+            destination.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ReportOutputError(
+                f"could not create report output directory: {destination}"
+            ) from exc
+        report = self.build_comparison_report(run_ids)
+        stem = f"comparison-{report['scenario_id'].lower()}-v{report['scenario']['version']}"
+        json_path = destination / f"{stem}.json"
+        markdown_path = destination / f"{stem}.md"
+        _atomic_write(json_path, self.comparison_json_text(run_ids))
+        _atomic_write(markdown_path, self.comparison_markdown_text(run_ids))
+        return json_path, markdown_path
 
     @staticmethod
     def _markdown_document(report: Mapping[str, Any]) -> str:
