@@ -244,6 +244,10 @@ DEFAULT_SCENARIO_REGISTRY = ScenarioRegistry(
             ),
             invariant_mappings=(
                 InvariantMapping(
+                    "INV-03",
+                    "Duplicate outbox delivery does not create duplicate logical chunks.",
+                ),
+                InvariantMapping(
                     "INV-07",
                     "A post-commit delivery failure remains observable and recoverable "
                     "through the outbox.",
@@ -261,7 +265,7 @@ DEFAULT_SCENARIO_REGISTRY = ScenarioRegistry(
                     "job identity.",
                 ),
             ),
-            required_infrastructure=("postgresql", "redis"),
+            required_infrastructure=("minio", "postgresql", "qdrant", "redis"),
             determinism=DeterminismMetadata(
                 deterministic=True,
                 seed_required=True,
