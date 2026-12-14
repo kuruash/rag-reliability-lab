@@ -8,6 +8,7 @@ from rag_lab.config import Settings
 from rag_lab.experiments.f006 import F006OutboxRecoveryExecutor
 from rag_lab.experiments.metrics import ExperimentMetrics
 from rag_lab.experiments.persistence import ExperimentPersistence
+from rag_lab.experiments.reporting import ExperimentReporter
 from rag_lab.experiments.runner import ExperimentEnvironment, ExperimentRunner
 
 pytestmark = pytest.mark.integration
@@ -67,3 +68,69 @@ def test_f006_repeated_outbox_failure_recovers_and_is_idempotent(database_engine
     assert aggregate.scenario_completion_rate == 1.0
     assert aggregate.invariant_metrics["INV-03"].pass_rate == 1.0
     assert aggregate.invariant_metrics["INV-07"].pass_rate == 1.0
+
+
+def test_f006_control_and_fault_comparison_uses_equivalent_workloads(database_engine) -> None:
+    database_url = str(database_engine.url)
+    config = Settings(
+        _env_file=None,
+        environment="test",
+        database_url=database_url,
+        minio_endpoint=os.getenv("RAG_LAB_MINIO_ENDPOINT", "http://localhost:9000"),
+        minio_root_user=os.getenv("RAG_LAB_MINIO_ROOT_USER", "rag_lab_minio"),
+        minio_root_password=os.getenv("RAG_LAB_MINIO_ROOT_PASSWORD", "rag_lab_minio_dev"),
+        qdrant_url=os.getenv("RAG_LAB_QDRANT_URL", "http://localhost:6333"),
+    )
+    normal_database_url = os.getenv(
+        "RAG_LAB_DATABASE_URL",
+        "postgresql+psycopg://rag_lab:rag_lab_dev@localhost:55433/rag_lab",
+    )
+    environment = ExperimentEnvironment(
+        settings=config,
+        normal_database_url=normal_database_url,
+        resource_prefix=f"f006-compare-{uuid.uuid4().hex[:8]}",
+    )
+    factory = sessionmaker(bind=database_engine, expire_on_commit=False)
+    persistence = ExperimentPersistence(factory)
+    workload = {"faults": ["before_redis_xadd", "after_redis_xadd_before_outbox_ack"]}
+
+    control = ExperimentRunner(
+        persistence=persistence,
+        environment=environment,
+        executors={
+            "F-006": F006OutboxRecoveryExecutor(
+                environment_settings=config, session_factory=factory
+            )
+        },
+    ).run_repeated(
+        scenario_id="F-006",
+        base_seed=101,
+        configuration=workload,
+        repetitions=2,
+        mode="control",
+    )
+    fault = ExperimentRunner(
+        persistence=persistence,
+        environment=environment,
+        executors={
+            "F-006": F006OutboxRecoveryExecutor(
+                environment_settings=config, session_factory=factory
+            )
+        },
+    ).run_repeated(
+        scenario_id="F-006",
+        base_seed=101,
+        configuration=workload,
+        repetitions=2,
+        mode="fault",
+    )
+
+    run_ids = [trial.run.id for trial in (*control.results, *fault.results)]
+    report = ExperimentReporter(persistence).build_comparison_report(run_ids)
+    assert control.stopped_early is False
+    assert fault.stopped_early is False
+    assert report["modes"]["control"]["sample_size"] == 2
+    assert report["modes"]["fault"]["sample_size"] == 2
+    assert report["modes"]["control"]["fault_confirmed_count"] == 0
+    assert report["modes"]["fault"]["fault_confirmed_count"] == 2
+    assert len(report["raw_run_ids"]) == 4

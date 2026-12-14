@@ -111,6 +111,27 @@ def test_repeated_runs_persist_independent_trials_and_normalized_config() -> Non
     )
 
 
+def test_explicit_comparison_mode_is_persisted() -> None:
+    persistence = RepetitionPersistence()
+    result = ExperimentRunner(
+        persistence=persistence,
+        environment=environment(),
+        executors={"F-002": RepetitionExecutor()},
+    ).run_repeated(
+        scenario_id="F-002",
+        base_seed=9,
+        configuration={"document_text": "same workload"},
+        repetitions=1,
+        mode="control",
+    )
+
+    assert result.results[0].run.configuration == {
+        "document_text": "same workload",
+        "execution_mode": "control",
+    }
+    assert result.results[0].run.dependency_metadata["experiment_runner"]["mode"] == "control"
+
+
 @pytest.mark.parametrize("fail_fast", [True, False])
 def test_repeated_fail_fast_policy_is_explicit(fail_fast: bool) -> None:
     persistence = RepetitionPersistence()
