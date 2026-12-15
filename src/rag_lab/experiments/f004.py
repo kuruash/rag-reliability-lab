@@ -150,6 +150,34 @@ def evaluate_f004(
     )
 
 
+def evaluate_f004_control(
+    *,
+    expected_chunk_count: int,
+    active_version: int | None,
+    version_status: VersionStatus | None,
+    manifest_present: bool,
+    evidence_count: int,
+    chat_status: str,
+    job_status: JobStatus | None,
+    attempts: int | None,
+    indexed_point_count: int,
+    duplicate_point_count: int,
+) -> bool:
+    """Evaluate the same workload without the partial-index fault."""
+
+    return (
+        active_version == 1
+        and version_status == VersionStatus.ACTIVE
+        and manifest_present
+        and evidence_count > 0
+        and chat_status == "grounded"
+        and job_status == JobStatus.COMPLETED
+        and attempts == 1
+        and indexed_point_count == expected_chunk_count
+        and duplicate_point_count == 0
+    )
+
+
 class F004PartialIndexingExecutor:
     """Run F-004 with real storage, Redis worker recovery, and Qdrant writes."""
 
@@ -164,6 +192,10 @@ class F004PartialIndexingExecutor:
         self._resources: dict[uuid.UUID, list[Any]] = {}
 
     def execute(self, context: ExperimentContext) -> ScenarioResult:
+        mode = context.configuration.get("execution_mode", "fault")
+        if mode not in {"control", "fault"}:
+            raise ValueError("F-004 execution_mode must be control or fault")
+        fault_mode = mode == "fault"
         resource_ids = context.resource_isolation
         config = self._settings.model_copy(
             update={
@@ -205,13 +237,14 @@ class F004PartialIndexingExecutor:
             provider = LocalDeterministicEmbeddingProvider()
             chat_provider = LocalGroundedChatProvider()
 
-            failing_worker = self._make_worker(
+            worker_start = time.monotonic()
+            worker = self._make_worker(
                 config,
                 object_storage,
-                PartialUpsertQdrant(qdrant),
+                PartialUpsertQdrant(qdrant) if fault_mode else qdrant,
                 worker_clients,
             )
-            failing_outcome = failing_worker.process_message(*message)
+            first_worker_outcome = worker.process_message(*message)
             partial_point_count = qdrant.count(config.qdrant_collection, exact=True).count
             (
                 active_before_recovery,
@@ -246,42 +279,55 @@ class F004PartialIndexingExecutor:
                 )
             pre_recovery_chat_calls = chat_provider.calls
 
-            self._make_retry_eligible(job_id)
-            self._wait_for_pending_idle(config)
-            recovery_worker = self._make_worker(config, object_storage, qdrant, worker_clients)
-            recovery_outcome = recovery_worker.run_once()
-            (
-                active_after_recovery,
-                version_status_after_recovery,
-                manifest_after_recovery,
-                recovery_job_status,
-            ) = self._state(document_id=document_id, job_id=job_id, config=config)
-            with self._session_factory() as session:
-                post_recovery_search = search_evidence(
-                    session=session,
-                    qdrant_client=qdrant,
-                    query="recovered validated evidence",
-                    tenant_id=tenant_id,
-                    provider=provider,
-                    config=index_config,
-                    top_k=5,
-                    overfetch_factor=3,
-                    max_top_k=10,
-                    max_candidates=20,
-                    consistency_retries=1,
-                )
-                post_recovery_chat = answer_question(
-                    session=session,
-                    qdrant_client=qdrant,
-                    question="What evidence was recovered?",
-                    tenant_id=tenant_id,
-                    provider=chat_provider,
-                    embedding_provider=provider,
-                    index_config=index_config,
-                    config=config,
-                    top_k=5,
-                )
-            recovered_point_count = qdrant.count(config.qdrant_collection, exact=True).count
+            recovery_duration_ms: float | None = None
+            if fault_mode:
+                recovery_start = time.monotonic()
+                self._make_retry_eligible(job_id)
+                self._wait_for_pending_idle(config)
+                recovery_worker = self._make_worker(config, object_storage, qdrant, worker_clients)
+                recovery_outcome = recovery_worker.run_once()
+                recovery_duration_ms = (time.monotonic() - recovery_start) * 1000
+                (
+                    active_after_recovery,
+                    version_status_after_recovery,
+                    manifest_after_recovery,
+                    recovery_job_status,
+                ) = self._state(document_id=document_id, job_id=job_id, config=config)
+                with self._session_factory() as session:
+                    post_recovery_search = search_evidence(
+                        session=session,
+                        qdrant_client=qdrant,
+                        query="recovered validated evidence",
+                        tenant_id=tenant_id,
+                        provider=provider,
+                        config=index_config,
+                        top_k=5,
+                        overfetch_factor=3,
+                        max_top_k=10,
+                        max_candidates=20,
+                        consistency_retries=1,
+                    )
+                    post_recovery_chat = answer_question(
+                        session=session,
+                        qdrant_client=qdrant,
+                        question="What evidence was recovered?",
+                        tenant_id=tenant_id,
+                        provider=chat_provider,
+                        embedding_provider=provider,
+                        index_config=index_config,
+                        config=config,
+                        top_k=5,
+                    )
+                recovered_point_count = qdrant.count(config.qdrant_collection, exact=True).count
+            else:
+                recovery_outcome = None
+                active_after_recovery = active_before_recovery
+                version_status_after_recovery = version_status_before_recovery
+                manifest_after_recovery = manifest_before_recovery
+                recovery_job_status = failed_job_status
+                post_recovery_search = pre_recovery_search
+                post_recovery_chat = pre_recovery_chat
+                recovered_point_count = partial_point_count
             point_records, _ = qdrant.scroll(
                 collection_name=config.qdrant_collection,
                 limit=1000,
@@ -291,34 +337,50 @@ class F004PartialIndexingExecutor:
             point_ids = [str(record.id) for record in point_records]
             duplicate_point_count = len(point_ids) - len(set(point_ids))
             recovery_attempts = self._job_attempts(job_id)
-            invariant_holds = evaluate_f004(
-                partial_point_count=partial_point_count,
-                expected_chunk_count=expected_chunk_count,
-                active_before_recovery=active_before_recovery,
-                version_status_before_recovery=version_status_before_recovery,
-                manifest_before_recovery=manifest_before_recovery,
-                pre_recovery_evidence_count=len(pre_recovery_search.evidence),
-                pre_recovery_chat_status=pre_recovery_chat.status,
-                failed_job_status=failed_job_status,
-                recovery_job_status=recovery_job_status,
-                recovery_attempts=recovery_attempts,
-                active_after_recovery=active_after_recovery,
-                version_status_after_recovery=version_status_after_recovery,
-                manifest_after_recovery=manifest_after_recovery,
-                recovered_point_count=recovered_point_count,
-                duplicate_point_count=duplicate_point_count,
-                post_recovery_evidence_count=len(post_recovery_search.evidence),
-                post_recovery_chat_status=post_recovery_chat.status,
+            invariant_holds = (
+                evaluate_f004(
+                    partial_point_count=partial_point_count,
+                    expected_chunk_count=expected_chunk_count,
+                    active_before_recovery=active_before_recovery,
+                    version_status_before_recovery=version_status_before_recovery,
+                    manifest_before_recovery=manifest_before_recovery,
+                    pre_recovery_evidence_count=len(pre_recovery_search.evidence),
+                    pre_recovery_chat_status=pre_recovery_chat.status,
+                    failed_job_status=failed_job_status,
+                    recovery_job_status=recovery_job_status,
+                    recovery_attempts=recovery_attempts,
+                    active_after_recovery=active_after_recovery,
+                    version_status_after_recovery=version_status_after_recovery,
+                    manifest_after_recovery=manifest_after_recovery,
+                    recovered_point_count=recovered_point_count,
+                    duplicate_point_count=duplicate_point_count,
+                    post_recovery_evidence_count=len(post_recovery_search.evidence),
+                    post_recovery_chat_status=post_recovery_chat.status,
+                )
+                if fault_mode
+                else evaluate_f004_control(
+                    expected_chunk_count=expected_chunk_count,
+                    active_version=active_after_recovery,
+                    version_status=version_status_after_recovery,
+                    manifest_present=manifest_after_recovery,
+                    evidence_count=len(post_recovery_search.evidence),
+                    chat_status=post_recovery_chat.status,
+                    job_status=recovery_job_status,
+                    attempts=recovery_attempts,
+                    indexed_point_count=recovered_point_count,
+                    duplicate_point_count=duplicate_point_count,
+                )
             )
+            total_completion_duration_ms = (time.monotonic() - worker_start) * 1000
             return ScenarioResult(
                 passed=invariant_holds,
                 observations=(
                     ObservationDraft(
                         "partial_indexing_fault",
-                        True,
+                        fault_mode,
                         "fault_injection",
                         detail={
-                            "category": "injected_fault",
+                            "category": "injected_fault" if fault_mode else "system_outcome",
                             "boundary": FAULT_BOUNDARY,
                             "fault_type": FAULT_TYPE,
                             "process_termination": False,
@@ -338,7 +400,7 @@ class F004PartialIndexingExecutor:
                     ),
                     ObservationDraft(
                         "failing_worker_outcome",
-                        failing_outcome,
+                        first_worker_outcome,
                         "fault_injection",
                         detail={"category": "system_outcome"},
                     ),
@@ -384,13 +446,18 @@ class F004PartialIndexingExecutor:
                     ),
                     ObservationDraft(
                         "recovery_worker_outcome",
-                        recovery_outcome.completed,
+                        recovery_outcome.completed if recovery_outcome is not None else None,
                         "recovery",
-                        detail={"category": "recovery_outcome", "report": str(recovery_outcome)},
+                        detail={
+                            "category": "recovery_outcome",
+                            "report": str(recovery_outcome)
+                            if recovery_outcome is not None
+                            else None,
+                        },
                     ),
                     ObservationDraft(
                         "recovery_attempts",
-                        recovery_attempts,
+                        recovery_attempts if fault_mode else None,
                         "recovery",
                         detail={"category": "recovery_outcome"},
                     ),
@@ -437,13 +504,13 @@ class F004PartialIndexingExecutor:
                     ),
                     ObservationDraft(
                         "recovery_succeeded",
-                        invariant_holds,
+                        invariant_holds if fault_mode else None,
                         "recovery",
                         detail={"category": "recovery_outcome"},
                     ),
                     ObservationDraft(
                         "invariant_passed",
-                        invariant_holds,
+                        invariant_holds if fault_mode else None,
                         "verification",
                         invariant_id="INV-04",
                         detail={
@@ -454,15 +521,46 @@ class F004PartialIndexingExecutor:
                     ),
                     ObservationDraft(
                         "job_recovery_invariant_passed",
-                        invariant_holds,
+                        invariant_holds if fault_mode else None,
                         "verification",
                         invariant_id="INV-07",
                         detail={
                             "category": "invariant_assertion",
                             "failed_job_status": str(failed_job_status),
                             "recovery_job_status": str(recovery_job_status),
-                            "recovery_attempts": recovery_attempts,
+                            "recovery_attempts": recovery_attempts if fault_mode else None,
                         },
+                    ),
+                    ObservationDraft("execution_mode", mode, "setup"),
+                    ObservationDraft(
+                        "fault_injection_confirmed",
+                        fault_mode,
+                        "fault_injection",
+                        detail={"category": "injected_fault"},
+                    ),
+                    ObservationDraft(
+                        "ingestion_attempts",
+                        recovery_attempts,
+                        "verification",
+                        detail={"category": "system_outcome"},
+                    ),
+                    ObservationDraft(
+                        "retry_count",
+                        max(recovery_attempts - 1, 0) if recovery_attempts is not None else None,
+                        "recovery",
+                        detail={"category": "recovery_outcome"},
+                    ),
+                    ObservationDraft(
+                        "total_completion_duration_ms",
+                        total_completion_duration_ms,
+                        "verification",
+                        detail={"category": "system_outcome", "clock": "monotonic"},
+                    ),
+                    ObservationDraft(
+                        "recovery_duration_ms",
+                        recovery_duration_ms,
+                        "recovery",
+                        detail={"category": "recovery_latency", "clock": "monotonic"},
                     ),
                 ),
             )
