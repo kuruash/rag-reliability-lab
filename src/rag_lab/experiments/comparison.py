@@ -55,6 +55,8 @@ def _summary(
             "values": values,
             "mean": mean(values),
             "median": median(values),
+            "minimum": min(values),
+            "maximum": max(values),
         }
     return {
         "sample_size": len(runs),
