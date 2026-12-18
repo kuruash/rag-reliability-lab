@@ -8,7 +8,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from rag_lab.config import settings
+from rag_lab.config import settings, validate_startup_configuration
 from rag_lab.db import SessionLocal
 from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
@@ -379,6 +379,7 @@ def run_experiment_batch(
 
 def run_dispatch(*, poll: bool) -> int:
     configure_logging()
+    validate_startup_configuration(settings)
     redis_client = create_redis_client(settings)
     try:
         publisher = RedisStreamPublisher(redis_client, settings)
@@ -406,6 +407,7 @@ def run_dispatch(*, poll: bool) -> int:
 
 def run_worker(*, poll: bool) -> int:
     configure_logging()
+    validate_startup_configuration(settings)
     redis_client = create_redis_client(settings)
     try:
         with create_storage_clients(settings) as clients:
@@ -439,6 +441,7 @@ def run_worker(*, poll: bool) -> int:
 
 def run_reconcile(*, dry_run: bool) -> int:
     configure_logging()
+    validate_startup_configuration(settings)
     try:
         with create_storage_clients(settings) as clients:
             qdrant_error = None

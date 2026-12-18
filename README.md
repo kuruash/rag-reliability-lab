@@ -345,6 +345,10 @@ and PostgreSQL-validated, and workers verify Redis events against PostgreSQL.
 The default settings are fail-closed (`production`/JWT); local development must
 explicitly copy the development values from `.env.example`.
 
+For the self-hosted container deployment overlay, see
+[Deployment and operational hardening](docs/deployment.md). Keep deployment
+secrets in a protected, untracked environment file.
+
 Adversarial authentication, tenant-isolation, Qdrant-payload, Redis-message,
 prompt-injection, citation, and cleanup tests are documented in
 [Security Testing](docs/security-testing.md) and run with:

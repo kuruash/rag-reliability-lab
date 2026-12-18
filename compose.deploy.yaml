@@ -1,0 +1,95 @@
+name: rag-reliability-lab
+
+# Use with the persistent infrastructure file:
+# docker compose -f compose.yaml -f compose.deploy.yaml up -d --build
+services:
+  postgres:
+    environment:
+      POSTGRES_DB: ${RAG_LAB_POSTGRES_DB:?set production database name}
+      POSTGRES_USER: ${RAG_LAB_POSTGRES_USER:?set production database user}
+      POSTGRES_PASSWORD: ${RAG_LAB_POSTGRES_PASSWORD:?set production database password}
+
+  minio:
+    environment:
+      MINIO_ROOT_USER: ${RAG_LAB_MINIO_ROOT_USER:?set MinIO user}
+      MINIO_ROOT_PASSWORD: ${RAG_LAB_MINIO_ROOT_PASSWORD:?set MinIO password}
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment: &backend_environment
+      RAG_LAB_ENVIRONMENT: production
+      RAG_LAB_AUTH_MODE: jwt
+      RAG_LAB_AUTH_ISSUER: ${RAG_LAB_AUTH_ISSUER:?set Auth0 issuer}
+      RAG_LAB_AUTH_AUDIENCE: ${RAG_LAB_AUTH_AUDIENCE:?set Auth0 audience}
+      RAG_LAB_AUTH_JWKS_URL: ${RAG_LAB_AUTH_JWKS_URL:?set Auth0 JWKS URL}
+      RAG_LAB_AUTH_ALLOWED_ALGORITHMS: ${RAG_LAB_AUTH_ALLOWED_ALGORITHMS:-RS256}
+      RAG_LAB_CORS_ALLOWED_ORIGINS: ${RAG_LAB_CORS_ALLOWED_ORIGINS:?set deployed frontend origin}
+      RAG_LAB_DATABASE_URL: ${RAG_LAB_DATABASE_URL:?set production database URL}
+      RAG_LAB_QDRANT_URL: http://qdrant:6333
+      RAG_LAB_MINIO_ENDPOINT: http://minio:9000
+      RAG_LAB_MINIO_ROOT_USER: ${RAG_LAB_MINIO_ROOT_USER:?set MinIO user}
+      RAG_LAB_MINIO_ROOT_PASSWORD: ${RAG_LAB_MINIO_ROOT_PASSWORD:?set MinIO password}
+      RAG_LAB_REDIS_URL: redis://redis:6379/0
+      RAG_LAB_LLM_PROVIDER: ${RAG_LAB_LLM_PROVIDER:-openai_compatible}
+      RAG_LAB_LLM_MODEL: ${RAG_LAB_LLM_MODEL:?set LLM model}
+      RAG_LAB_LLM_BASE_URL: ${RAG_LAB_LLM_BASE_URL:?set LLM base URL}
+      RAG_LAB_LLM_API_KEY: ${RAG_LAB_LLM_API_KEY:?set LLM API key}
+    ports:
+      - "127.0.0.1:${RAG_LAB_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "rag_lab.cli", "dispatch", "--poll"]
+    environment: *backend_environment
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "rag_lab.cli", "worker", "--poll"]
+    environment: *backend_environment
+    depends_on:
+      api:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        VITE_AUTH_MODE: auth0
+        VITE_AUTH0_DOMAIN: ${VITE_AUTH0_DOMAIN:?set Auth0 browser domain}
+        VITE_AUTH0_CLIENT_ID: ${VITE_AUTH0_CLIENT_ID:?set Auth0 SPA client ID}
+        VITE_AUTH0_AUDIENCE: ${VITE_AUTH0_AUDIENCE:?set Auth0 API audience}
+        VITE_AUTH0_REDIRECT_URI: ${VITE_AUTH0_REDIRECT_URI:?set frontend redirect URI}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://127.0.0.1:8000}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RAG_LAB_WEB_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
