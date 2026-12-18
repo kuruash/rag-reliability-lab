@@ -1,5 +1,4 @@
 import argparse
-import logging
 import os
 import sys
 import threading
@@ -25,6 +24,7 @@ from rag_lab.experiments.reporting import ExperimentReporter, ReportError
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
 from rag_lab.models import Document
 from rag_lab.object_cleanup import DocumentObjectReconciler
+from rag_lab.observability import configure_logging
 from rag_lab.provisioning import (
     ProvisioningError,
     provision_external_identity,
@@ -378,7 +378,7 @@ def run_experiment_batch(
 
 
 def run_dispatch(*, poll: bool) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    configure_logging()
     redis_client = create_redis_client(settings)
     try:
         publisher = RedisStreamPublisher(redis_client, settings)
@@ -405,7 +405,7 @@ def run_dispatch(*, poll: bool) -> int:
 
 
 def run_worker(*, poll: bool) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    configure_logging()
     redis_client = create_redis_client(settings)
     try:
         with create_storage_clients(settings) as clients:
@@ -438,7 +438,7 @@ def run_worker(*, poll: bool) -> int:
 
 
 def run_reconcile(*, dry_run: bool) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    configure_logging()
     try:
         with create_storage_clients(settings) as clients:
             qdrant_error = None

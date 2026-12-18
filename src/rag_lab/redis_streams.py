@@ -26,6 +26,7 @@ class StreamEvent:
     event_type: str
     payload_schema_version: int
     payload: dict[str, Any]
+    trace_id: str | None = None
 
 
 def create_redis_client(config: Settings = settings) -> Redis:
@@ -72,6 +73,8 @@ class RedisStreamPublisher:
             "payload_schema_version": str(event.payload_schema_version),
             "payload": json.dumps(event.payload, sort_keys=True, separators=(",", ":")),
         }
+        if event.trace_id:
+            fields["trace_id"] = event.trace_id
         try:
             message_id = self._client.xadd(self._stream, fields)
         except Exception as exc:
@@ -146,6 +149,7 @@ def parse_stream_message(message_id: str, fields: dict[str, str]) -> StreamEvent
             event_type=fields["event_type"],
             payload_schema_version=int(fields["payload_schema_version"]),
             payload=json.loads(fields["payload"]),
+            trace_id=fields.get("trace_id"),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise InvalidOutboxEventError(f"malformed stream message {message_id}") from exc

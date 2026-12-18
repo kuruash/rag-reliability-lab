@@ -5,6 +5,7 @@ import random
 import re
 import socket
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from rag_lab.models import (
     OutboxEvent,
     VersionStatus,
 )
+from rag_lab.observability import elapsed_ms, increment, log_event, observability_context, observe
 from rag_lab.redis_streams import (
     InvalidOutboxEventError,
     RedisStreamConsumer,
@@ -320,6 +322,7 @@ class IngestionWorker:
             return True, terminal
 
     def process_message(self, message_id: str, fields: dict[str, str]) -> str:
+        started = time.monotonic()
         try:
             event = parse_stream_message(message_id, fields)
         except InvalidOutboxEventError as exc:
@@ -330,14 +333,17 @@ class IngestionWorker:
                 pass
             self._reject(event_id, str(exc))
             self._consumer.acknowledge(message_id)
+            increment("rag_worker_jobs_total", operation="worker", outcome="rejected")
             return "rejected"
 
         claim = self._claim(event)
         if claim == "rejected":
             self._consumer.acknowledge(message_id)
+            increment("rag_worker_jobs_total", operation="worker", outcome="rejected")
             return "rejected"
         if claim is False:
             self._consumer.acknowledge(message_id)
+            increment("rag_worker_jobs_total", operation="worker", outcome="acknowledged")
             return "acknowledged"
         if claim is None:
             return "deferred"
@@ -353,30 +359,57 @@ class IngestionWorker:
         )
         heartbeat.start()
         try:
-            self._coordinator(
-                session=worker_session,
-                object_storage=self._object_storage,
-                qdrant_client=self._qdrant_client,
-                document_id=event.document_id,
-                version=event.version,
-                tenant_id=event.tenant_id,
-                app_settings=self._config,
+            with observability_context(
+                trace_id=event.trace_id,
                 job_id=event.job_id,
-                job_claim_token=claim.token,
-            )
+                document_id=event.document_id,
+                document_version=str(event.version),
+                event_id=event.event_id,
+            ):
+                log_event(logger, "worker.job_started", job_id=event.job_id, attempt=claim.attempt)
+                self._coordinator(
+                    session=worker_session,
+                    object_storage=self._object_storage,
+                    qdrant_client=self._qdrant_client,
+                    document_id=event.document_id,
+                    version=event.version,
+                    tenant_id=event.tenant_id,
+                    app_settings=self._config,
+                    job_id=event.job_id,
+                    job_claim_token=claim.token,
+                )
         except Exception as exc:
             heartbeat_stop.set()
             heartbeat.join()
             owned, terminal = self._fail(claim, exc)
             if owned and terminal:
                 self._consumer.acknowledge(message_id)
-            logger.error(
-                "ingestion failed job_id=%s event_id=%s attempt=%s status=%s reason=%s",
-                event.job_id,
-                event.event_id,
-                claim.attempt,
-                "failed" if terminal else "retry_pending",
-                sanitize_failure(exc),
+            log_event(
+                logger,
+                "worker.job_failed",
+                level=logging.ERROR,
+                job_id=event.job_id,
+                document_id=event.document_id,
+                document_version=event.version,
+                event_id=event.event_id,
+                attempt=claim.attempt,
+                failure_category=type(exc).__name__,
+                outcome="failed" if terminal else "retry_pending",
+            )
+            increment(
+                "rag_worker_jobs_total",
+                operation="worker",
+                outcome="failed" if terminal else "retry_pending",
+            )
+            if not terminal:
+                increment(
+                    "rag_ingestion_retries_total", operation="worker", outcome="retry_pending"
+                )
+            observe(
+                "rag_worker_processing_duration_ms",
+                elapsed_ms(started),
+                operation="worker",
+                outcome="failed",
             )
             return "failed" if owned else "deferred"
         finally:
@@ -392,11 +425,22 @@ class IngestionWorker:
             )
             return "deferred"
         self._consumer.acknowledge(message_id)
-        logger.info(
-            "ingestion completed job_id=%s event_id=%s attempt=%s status=completed",
-            event.job_id,
-            event.event_id,
-            claim.attempt,
+        log_event(
+            logger,
+            "worker.job_completed",
+            job_id=event.job_id,
+            document_id=event.document_id,
+            document_version=event.version,
+            event_id=event.event_id,
+            attempt=claim.attempt,
+            outcome="completed",
+        )
+        increment("rag_worker_jobs_total", operation="worker", outcome="completed")
+        observe(
+            "rag_worker_processing_duration_ms",
+            elapsed_ms(started),
+            operation="worker",
+            outcome="completed",
         )
         return "completed"
 

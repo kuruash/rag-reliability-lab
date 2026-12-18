@@ -1,3 +1,6 @@
+import logging
+import time
+import uuid
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -11,7 +14,7 @@ from sqlalchemy.orm import Session
 from rag_lab.auth import Principal, get_current_principal
 from rag_lab.chat import ChatResult, answer_question
 from rag_lab.config import settings
-from rag_lab.db import get_session
+from rag_lab.db import SessionLocal, get_session
 from rag_lab.documents import (
     DeletedDocumentError,
     DocumentDeletionError,
@@ -31,6 +34,17 @@ from rag_lab.embeddings import EmbeddingError, create_embedding_provider
 from rag_lab.generation import GenerationError, create_llm_provider
 from rag_lab.indexing import IndexConfiguration
 from rag_lab.models import Document, DocumentVersion, IngestionJob, JobStatus
+from rag_lab.observability import (
+    configure_logging,
+    elapsed_ms,
+    increment,
+    log_event,
+    metrics_snapshot,
+    new_trace_id,
+    observability_context,
+    observe,
+)
+from rag_lab.redis_streams import create_redis_client
 from rag_lab.retrieval import (
     RetrievalConfigurationError,
     RetrievalDatabaseError,
@@ -38,6 +52,9 @@ from rag_lab.retrieval import (
     search_evidence,
 )
 from rag_lab.storage_clients import create_minio_client, create_qdrant_client
+
+logger = logging.getLogger(__name__)
+configure_logging()
 
 
 def configure_cors(application: FastAPI, config=settings) -> None:
@@ -54,9 +71,77 @@ app = FastAPI(title=settings.app_name)
 configure_cors(app)
 
 
+@app.middleware("http")
+async def observe_request(request, call_next):
+    request_id = request.headers.get("x-request-id")
+    if not request_id or len(request_id) > 128 or any(char.isspace() for char in request_id):
+        request_id = str(uuid.uuid4())
+    trace_id = request.headers.get("x-trace-id")
+    if not trace_id or len(trace_id) > 128 or any(char.isspace() for char in trace_id):
+        trace_id = new_trace_id()
+    started = time.monotonic()
+    with observability_context(request_id=request_id, trace_id=trace_id):
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Trace-ID"] = trace_id
+        status = str(response.status_code)
+        route_path = getattr(request.scope.get("route"), "path", "unmatched")
+        increment("rag_http_requests_total", operation=route_path, status=status)
+        observe("rag_http_request_duration_ms", elapsed_ms(started), operation=request.method)
+        log_event(logger, "http.request_completed", status=status)
+        return response
+
+
 @app.get("/health/live")
 def health_live() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def health_ready() -> dict[str, object]:
+    """Check required dependencies without returning connection details."""
+
+    checks: dict[str, str] = {}
+    try:
+        with SessionLocal() as session:
+            session.execute(select(1))
+        checks["postgres"] = "ok"
+    except Exception:
+        checks["postgres"] = "unavailable"
+    redis_client = create_redis_client()
+    try:
+        redis_client.ping()
+        checks["redis"] = "ok"
+    except Exception:
+        checks["redis"] = "unavailable"
+    finally:
+        redis_client.close()
+    qdrant_client = create_qdrant_client()
+    try:
+        qdrant_client.get_collections()
+        checks["qdrant"] = "ok"
+    except Exception:
+        checks["qdrant"] = "unavailable"
+    finally:
+        qdrant_client.close()
+    object_storage = create_minio_client()
+    try:
+        object_storage.list_buckets()
+        checks["minio"] = "ok"
+    except Exception:
+        checks["minio"] = "unavailable"
+    finally:
+        object_storage.close()
+    if any(value != "ok" for value in checks.values()):
+        raise HTTPException(status_code=503, detail={"status": "not_ready", "checks": checks})
+    return {"status": "ok", "checks": checks}
+
+
+@app.get("/health/metrics")
+def health_metrics() -> dict[str, object]:
+    """Return aggregate, low-cardinality process telemetry only."""
+
+    return metrics_snapshot()
 
 
 class DocumentUploadResponse(BaseModel):
@@ -220,6 +305,7 @@ async def upload_document(
     session: Session = Depends(get_session),  # noqa: B008
     principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> DocumentUploadResponse:
+    started = time.monotonic()
     content = await file.read(settings.max_upload_size_bytes + 1)
     object_storage = None
     try:
@@ -248,6 +334,14 @@ async def upload_document(
         if object_storage is not None:
             object_storage.close()
 
+    log_event(
+        logger,
+        "ingestion.accepted",
+        job_id=stored_document.job_id,
+        document_id=stored_document.document_id,
+        document_version=stored_document.version,
+    )
+    observe("rag_ingestion_request_duration_ms", elapsed_ms(started), operation="upload")
     return DocumentUploadResponse(
         document_id=stored_document.document_id,
         version=stored_document.version,
@@ -325,6 +419,11 @@ def delete_document_endpoint(
         raise HTTPException(status_code=404, detail="document not found") from exc
     except DocumentDeletionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    log_event(
+        logger,
+        "document.deleted",
+        document_id=document_id,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -456,6 +555,7 @@ def search_documents(
     session: Session = Depends(get_session),  # noqa: B008
     principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> SearchResponse:
+    started = time.monotonic()
     qdrant_client = None
     try:
         qdrant_client = create_qdrant_client()
@@ -485,6 +585,9 @@ def search_documents(
         if qdrant_client is not None:
             qdrant_client.close()
 
+    increment("rag_retrieval_requests_total", operation="search", outcome="success")
+    observe("rag_retrieval_latency_ms", elapsed_ms(started), operation="search")
+    log_event(logger, "retrieval.completed", outcome="success")
     return SearchResponse(
         evidence=[
             SearchEvidenceResponse(
@@ -507,6 +610,7 @@ def chat_documents(
     session: Session = Depends(get_session),  # noqa: B008
     principal: Principal = Depends(get_current_principal),  # noqa: B008
 ) -> ChatResponse:
+    started = time.monotonic()
     qdrant_client = None
     try:
         qdrant_client = create_qdrant_client()
@@ -546,6 +650,11 @@ def chat_documents(
             )
             for item in result.generation.citations
         ]
+    increment("rag_chat_requests_total", operation="chat", outcome=result.status)
+    observe("rag_chat_latency_ms", elapsed_ms(started), operation="chat")
+    if result.status in {"insufficient_evidence", "abstained"}:
+        increment("rag_chat_abstentions_total", operation="chat", outcome=result.status)
+    log_event(logger, "chat.completed", outcome=result.status)
     return ChatResponse(
         answer=result.answer,
         citations=citations,

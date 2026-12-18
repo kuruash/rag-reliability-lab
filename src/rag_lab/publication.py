@@ -1,9 +1,13 @@
+import logging
 import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from rag_lab.models import Document, DocumentVersion, IndexManifest, IngestionJob, VersionStatus
+from rag_lab.observability import increment, log_event
+
+logger = logging.getLogger(__name__)
 
 
 class PublicationError(ValueError):
@@ -76,3 +80,11 @@ def publish_version(
 
         candidate.status = VersionStatus.ACTIVE
         document.active_version = version
+
+    increment("rag_document_publications_total", operation="publication", outcome="active")
+    log_event(
+        logger,
+        "document.version_activated",
+        document_id=document_id,
+        document_version=version,
+    )
