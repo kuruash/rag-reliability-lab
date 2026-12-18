@@ -256,6 +256,37 @@ no recovery occurs; they are not represented as zero. This remains an
 exception-based experiment and does not claim arbitrary process-crash
 resilience.
 
+## Reproducible Phase 5 research batches
+
+The batch CLI executes both supported comparisons, F-004 and F-006, with
+control and fault modes using the same scenario workload configuration. It
+defaults to two repetitions per mode for local runs. Each trial is persisted
+through `ExperimentRunner`; the batch report retains raw run IDs, lifecycle
+timestamps, configuration, dependency metadata, observations, invariant
+outcomes, and fault-confirmation status.
+
+Run it against a fresh test database and an explicitly different normal
+development database:
+
+```bash
+export RAG_LAB_NORMAL_DATABASE_URL="${RAG_LAB_NORMAL_DATABASE_URL:?Set this to a separate normal development database URL}"
+RAG_LAB_ENVIRONMENT=test \
+python -m rag_lab.cli batch \
+  --normal-database-url "$RAG_LAB_NORMAL_DATABASE_URL" \
+  --repetitions 2 \
+  --base-seed 42 \
+  --output-dir ./reports/phase5-$(date +%Y%m%d%H%M%S)
+```
+
+The command requires `RAG_LAB_NORMAL_DATABASE_URL` or the equivalent
+`--normal-database-url`, refuses to overwrite `research-results.json` or
+`research-report.md` unless `--overwrite` is explicit, and writes both files
+below the selected output directory. JSON contains per-mode means, medians,
+and observed ranges only for available measurements. Markdown labels missing
+measurements `Unavailable` and includes reproduction instructions and raw run
+IDs. The measured recovery duration includes deterministic experiment
+orchestration and is not a production latency or SLA.
+
 ## F-001 stale-vector visibility and reconciliation
 
 Milestone 7 PR 1 provides an executable `F001StaleVectorExecutor` for the

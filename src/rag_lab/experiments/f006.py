@@ -1,5 +1,6 @@
 """F-006 transactional-outbox publication failure and recovery executor."""
 
+import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -129,6 +130,7 @@ class F006OutboxRecoveryExecutor:
         if mode not in {"control", "fault"}:
             raise ValueError("F-006 execution_mode must be control or fault")
         fault_mode = mode == "fault"
+        execution_start = time.monotonic()
         ids = context.resource_isolation
         config = self._settings.model_copy(
             update={
@@ -168,6 +170,7 @@ class F006OutboxRecoveryExecutor:
                 session_factory=factory, publisher=failed_before or publisher, config=config
             ).dispatch_once()
             before_state = self._outbox_job_state(before[2])
+            recovery_start = time.monotonic() if fault_mode else None
             if fault_mode:
                 self._make_outbox_retryable(before[2])
             recovered_before = (
@@ -202,6 +205,9 @@ class F006OutboxRecoveryExecutor:
             after_first_report = after_worker.run_once()
             after_second_report = after_worker.run_once()
             after_recovered = self._job_status(after[2]) == JobStatus.COMPLETED
+            recovery_duration_ms = (
+                (time.monotonic() - recovery_start) * 1000 if recovery_start is not None else None
+            )
 
             with self._session_factory() as session:
                 evidence = search_evidence(
@@ -225,6 +231,8 @@ class F006OutboxRecoveryExecutor:
             )
             unique_chunks = len({str(point.id) for point in points})
             active_versions = self._active_versions(before[0], after[0])
+            outbox_attempts = self._outbox_attempts(before[2]) + self._outbox_attempts(after[2])
+            total_execution_duration_ms = (time.monotonic() - execution_start) * 1000
             before_ok = (
                 before_dispatch.failed == 1
                 and before_state[0] is None
@@ -385,6 +393,30 @@ class F006OutboxRecoveryExecutor:
                         "verification",
                         invariant_id="INV-03",
                     ),
+                    ObservationDraft(
+                        "outbox_dispatch_attempts",
+                        outbox_attempts,
+                        "verification",
+                        detail={"category": "system_outcome"},
+                    ),
+                    ObservationDraft(
+                        "retry_count",
+                        max(outbox_attempts - 2, 0),
+                        "recovery",
+                        detail={"category": "recovery_outcome"},
+                    ),
+                    ObservationDraft(
+                        "total_execution_duration_ms",
+                        total_execution_duration_ms,
+                        "verification",
+                        detail={"category": "system_outcome", "clock": "monotonic"},
+                    ),
+                    ObservationDraft(
+                        "recovery_duration_ms",
+                        recovery_duration_ms,
+                        "recovery",
+                        detail={"category": "recovery_latency", "clock": "monotonic"},
+                    ),
                 ),
             )
         finally:
@@ -477,6 +509,11 @@ class F006OutboxRecoveryExecutor:
                 job.status if job else None,
                 event.next_attempt_at if event else None,
             )
+
+    def _outbox_attempts(self, job_id: uuid.UUID) -> int:
+        with self._session_factory() as session:
+            event = session.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job_id))
+            return event.attempts if event is not None else 0
 
     def _make_outbox_retryable(self, job_id: uuid.UUID) -> None:
         with self._session_factory() as session, session.begin():

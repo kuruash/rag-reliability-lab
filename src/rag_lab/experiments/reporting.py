@@ -312,7 +312,8 @@ class ExperimentReporter:
                     if item is None
                     else (
                         f"n={item['sample_count']}, mean={item['mean']:.6g}, "
-                        f"median={item['median']:.6g}"
+                        f"median={item['median']:.6g}, min={item['minimum']:.6g}, "
+                        f"max={item['maximum']:.6g}"
                     )
                 )
             lines.append(f"| `{name}` | {values[0]} | {values[1]} |")

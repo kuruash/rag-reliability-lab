@@ -30,6 +30,26 @@ def test_cli_parses_read_only_report_arguments() -> None:
     assert str(args.output_dir) == "reports"
 
 
+def test_cli_parses_batch_arguments() -> None:
+    args = cli.build_parser().parse_args(
+        [
+            "batch",
+            "--scenario",
+            "F-004",
+            "--scenario",
+            "F-006",
+            "--repetitions",
+            "3",
+            "--output-dir",
+            "reports/batch-1",
+        ]
+    )
+
+    assert args.scenario == ["F-004", "F-006"]
+    assert args.repetitions == 3
+    assert str(args.output_dir) == "reports/batch-1"
+
+
 def test_cli_parses_create_tenant_arguments() -> None:
     tenant_id = "00000000-0000-0000-0000-000000000003"
 

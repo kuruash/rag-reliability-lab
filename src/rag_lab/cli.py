@@ -1,5 +1,6 @@
 import argparse
 import logging
+import os
 import sys
 import threading
 import uuid
@@ -12,6 +13,13 @@ from rag_lab.config import settings
 from rag_lab.db import SessionLocal
 from rag_lab.dispatcher import OutboxDispatcher
 from rag_lab.documents import DEV_TENANT_ID
+from rag_lab.experiments.batch import (
+    DEFAULT_REPETITIONS,
+    SUPPORTED_BATCH_SCENARIOS,
+    BatchError,
+    BatchOutputError,
+    run_batch,
+)
 from rag_lab.experiments.persistence import ExperimentPersistence
 from rag_lab.experiments.reporting import ExperimentReporter, ReportError
 from rag_lab.ingestion.coordinator import IngestionError, ingest_document_version
@@ -90,6 +98,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         type=_document_id,
         help="persisted experiment run UUID; repeat to include multiple runs",
+    )
+    batch = commands.add_parser(
+        "batch", help="run supported control/fault comparisons and write research artifacts"
+    )
+    batch.add_argument(
+        "--scenario",
+        action="append",
+        choices=SUPPORTED_BATCH_SCENARIOS,
+        help="scenario to include; repeat this option (default: both supported scenarios)",
+    )
+    batch.add_argument("--repetitions", type=int, default=DEFAULT_REPETITIONS)
+    batch.add_argument("--base-seed", type=int, default=42)
+    batch.add_argument("--output-dir", required=True, type=Path)
+    batch.add_argument(
+        "--normal-database-url",
+        default=os.getenv("RAG_LAB_NORMAL_DATABASE_URL"),
+        help="normal development database URL used only to verify isolation",
+    )
+    batch.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="explicitly replace existing research artifacts in the output directory",
     )
     report.add_argument(
         "--output-dir",
@@ -172,6 +202,15 @@ def main(argv: list[str] | None = None) -> int:
         return run_reconcile(dry_run=args.dry_run)
     if args.command == "report":
         return run_report(run_ids=args.run_id, output_dir=args.output_dir)
+    if args.command == "batch":
+        return run_experiment_batch(
+            scenarios=args.scenario,
+            repetitions=args.repetitions,
+            base_seed=args.base_seed,
+            output_dir=args.output_dir,
+            normal_database_url=args.normal_database_url,
+            overwrite=args.overwrite,
+        )
     if args.command == "create-tenant":
         return run_create_tenant(tenant_id=args.tenant_id, name=args.name)
     if args.command == "provision-user":
@@ -300,6 +339,41 @@ def run_report(*, run_ids: list[uuid.UUID], output_dir: Path) -> int:
         print(f"report failed: {exc}", file=sys.stderr)
         return 1
     print(f"report written: json={json_path} markdown={markdown_path}")
+    return 0
+
+
+def run_experiment_batch(
+    *,
+    scenarios: list[str] | None,
+    repetitions: int,
+    base_seed: int,
+    output_dir: Path,
+    normal_database_url: str | None,
+    overwrite: bool = False,
+) -> int:
+    """Execute supported comparisons and write the research artifacts."""
+
+    if not normal_database_url:
+        print(
+            "batch failed: --normal-database-url or RAG_LAB_NORMAL_DATABASE_URL is required",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        _, paths = run_batch(
+            settings=settings,
+            session_factory=SessionLocal,
+            normal_database_url=normal_database_url,
+            scenarios=scenarios or SUPPORTED_BATCH_SCENARIOS,
+            repetitions=repetitions,
+            base_seed=base_seed,
+            output_dir=output_dir,
+            overwrite=overwrite,
+        )
+    except (BatchError, BatchOutputError, ValueError) as exc:
+        print(f"batch failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"research artifacts written: json={paths[0]} markdown={paths[1]}")
     return 0
 
 
