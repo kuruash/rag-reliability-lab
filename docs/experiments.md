@@ -229,20 +229,32 @@ configuration and are passed unchanged to comparison-capable executors. Legacy
 callers that omit the mode retain their existing configuration shape and
 default behavior.
 
-F-006 is currently the only fair comparison. Its control run uses the same
+F-004 and F-006 currently support fair comparisons. F-006's control run uses the same
 document uploads, deterministic embedding configuration, dispatcher, Redis
 stream, worker, Qdrant collection, and retrieval workload without either
 injected dispatcher failure. Its fault run injects the two documented
 post-commit publication failures. The comparison requires both modes and
 equivalent workload configuration after removing only `execution_mode`.
 
-F-001 through F-005 are excluded from comparative conclusions for now. Their
+F-001 through F-003 and F-005 are excluded from comparative conclusions for now. Their
 executors encode timing or duplicate/failure schedules without a corresponding
 normal executor, so a same-workload control would require additional scenario
 design rather than a fabricated baseline. Comparison JSON and Markdown retain
 raw persisted runs, per-mode samples, descriptive means/medians, invariant
 results, fault confirmation, and explicit missing-data limitations. Small
 samples are not treated as statistically significant.
+
+F-004 now supports the same comparison contract. Its control executes the real
+worker and Qdrant indexing path with the same four-page workload, deterministic
+embedding provider, chunking, batch size, and run-scoped resources, but without
+the post-first-batch exception. Its fault mode retains the controlled Python
+exception after the first real Qdrant batch. Both modes persist attempts,
+retry count, monotonic total completion duration, final point and logical-chunk
+counts, active-version and retrieval outcomes, and fault confirmation. Recovery
+duration and recovery-only assertions are unavailable for control runs because
+no recovery occurs; they are not represented as zero. This remains an
+exception-based experiment and does not claim arbitrary process-crash
+resilience.
 
 ## F-001 stale-vector visibility and reconciliation
 

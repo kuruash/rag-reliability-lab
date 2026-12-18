@@ -1,4 +1,4 @@
-from rag_lab.experiments.f004 import evaluate_f004
+from rag_lab.experiments.f004 import evaluate_f004, evaluate_f004_control
 from rag_lab.models import JobStatus, VersionStatus
 
 
@@ -43,4 +43,34 @@ def test_f004_fails_if_partial_state_becomes_visible_or_duplicates_remain() -> N
         duplicate_point_count=1,
         post_recovery_evidence_count=5,
         post_recovery_chat_status="grounded",
+    )
+
+
+def test_f004_control_passes_without_recovery_or_fault_injection() -> None:
+    assert evaluate_f004_control(
+        expected_chunk_count=8,
+        active_version=1,
+        version_status=VersionStatus.ACTIVE,
+        manifest_present=True,
+        evidence_count=5,
+        chat_status="grounded",
+        job_status=JobStatus.COMPLETED,
+        attempts=1,
+        indexed_point_count=8,
+        duplicate_point_count=0,
+    )
+
+
+def test_f004_control_fails_if_the_normal_workload_is_incomplete() -> None:
+    assert not evaluate_f004_control(
+        expected_chunk_count=8,
+        active_version=None,
+        version_status=VersionStatus.PENDING,
+        manifest_present=False,
+        evidence_count=0,
+        chat_status="insufficient_evidence",
+        job_status=JobStatus.RETRY_PENDING,
+        attempts=2,
+        indexed_point_count=2,
+        duplicate_point_count=0,
     )

@@ -11,7 +11,7 @@ from uuid import UUID
 from rag_lab.experiments.metrics import ExperimentMetrics
 from rag_lab.experiments.persistence import ExperimentPersistence
 
-SUPPORTED_COMPARISON_SCENARIOS = frozenset({"F-006"})
+SUPPORTED_COMPARISON_SCENARIOS = frozenset({"F-004", "F-006"})
 COMPARISON_MODES = frozenset({"control", "fault"})
 
 
@@ -108,6 +108,6 @@ def build_comparison(
             "Descriptive statistics only; small samples do not establish statistical significance.",
             "Only metrics observed in persisted runs are compared; missing values are omitted.",
             "Control and fault runs share workload configuration after removing execution_mode.",
-            "F-001 through F-005 are excluded until equivalent control executors exist.",
+            "F-001 through F-003 and F-005 are excluded until equivalent control executors exist.",
         ],
     }
