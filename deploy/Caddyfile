@@ -1,0 +1,15 @@
+{$RAG_PUBLIC_HOST} {
+	@private path /health* /docs* /redoc* /openapi.json
+	handle @private {
+		respond 404
+	}
+	handle /api/v1/* {
+		request_body {
+			max_size 12MB
+		}
+		reverse_proxy 127.0.0.1:8000
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

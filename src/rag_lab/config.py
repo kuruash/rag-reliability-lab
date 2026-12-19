@@ -224,7 +224,9 @@ class Settings(BaseSettings):
 settings = Settings()
 
 
-def validate_startup_configuration(config: Settings = settings) -> None:
+def validate_startup_configuration(
+    config: Settings = settings, *, role: Literal["api", "worker", "dispatcher"] = "api"
+) -> None:
     """Fail closed for production process startup when sensitive config is unsafe."""
 
     if config.environment != "production":
@@ -234,11 +236,11 @@ def validate_startup_configuration(config: Settings = settings) -> None:
         errors.append("RAG_LAB_AUTH_MODE must be jwt")
     if not config.auth_issuer or not config.auth_audience or not config.auth_jwks_url:
         errors.append("Auth0 issuer, audience, and JWKS URL are required")
-    if config.llm_provider == "openai_compatible" and not config.llm_api_key:
+    if role == "api" and config.llm_provider == "openai_compatible" and not config.llm_api_key:
         errors.append("RAG_LAB_LLM_API_KEY is required for the configured LLM provider")
     if "rag_lab_dev" in config.database_url:
         errors.append("the development database credential must not be used in production")
-    if config.minio_root_password == "rag_lab_minio_dev":
+    if role != "dispatcher" and config.minio_root_password in {"", "rag_lab_minio_dev"}:
         errors.append("the development MinIO credential must not be used in production")
     if errors:
         raise ValueError("unsafe production configuration: " + "; ".join(errors))

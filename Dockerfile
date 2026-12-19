@@ -19,6 +19,8 @@ COPY --from=build --chown=app:app /app/.venv /app/.venv
 COPY --from=build --chown=app:app /app/src /app/src
 COPY --from=build --chown=app:app /app/alembic /app/alembic
 COPY --from=build --chown=app:app /app/alembic.ini /app/alembic.ini
+ENV HF_HOME=/var/cache/rag-model
+RUN install -d -o app -g app /var/cache/rag-model
 USER app
 EXPOSE 8000
 CMD ["python", "-m", "rag_lab.entrypoint"]
