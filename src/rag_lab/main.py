@@ -126,7 +126,10 @@ def health_ready() -> dict[str, object]:
         qdrant_client.close()
     object_storage = create_minio_client()
     try:
-        object_storage.list_buckets()
+        if settings.environment == "production":
+            object_storage.head_bucket(Bucket=settings.minio_bucket)
+        else:
+            object_storage.list_buckets()
         checks["minio"] = "ok"
     except Exception:
         checks["minio"] = "unavailable"

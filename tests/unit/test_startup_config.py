@@ -38,6 +38,16 @@ def test_production_startup_validation_rejects_missing_or_development_secret(fie
         validate_startup_configuration(config)
 
 
+def test_worker_and_dispatcher_do_not_require_an_llm_key() -> None:
+    config = production_settings()
+    config.llm_api_key = None
+    validate_startup_configuration(config, role="worker")
+    config.minio_root_password = ""
+    validate_startup_configuration(config, role="dispatcher")
+    with pytest.raises(ValueError, match="MinIO"):
+        validate_startup_configuration(config, role="worker")
+
+
 def test_non_production_configuration_keeps_existing_explicit_development_mode() -> None:
     validate_startup_configuration(
         Settings(_env_file=None, environment="development", auth_mode="development")

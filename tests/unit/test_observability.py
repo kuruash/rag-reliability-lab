@@ -100,6 +100,9 @@ def test_ready_health_reports_safe_dependency_status(monkeypatch) -> None:
         def get_collections(self):
             return object()
 
+        def head_bucket(self, *, Bucket):
+            assert Bucket == main.settings.minio_bucket
+
         def list_buckets(self):
             return {"Buckets": []}
 

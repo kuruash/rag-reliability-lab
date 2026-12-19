@@ -379,7 +379,7 @@ def run_experiment_batch(
 
 def run_dispatch(*, poll: bool) -> int:
     configure_logging()
-    validate_startup_configuration(settings)
+    validate_startup_configuration(settings, role="dispatcher")
     redis_client = create_redis_client(settings)
     try:
         publisher = RedisStreamPublisher(redis_client, settings)
@@ -407,7 +407,7 @@ def run_dispatch(*, poll: bool) -> int:
 
 def run_worker(*, poll: bool) -> int:
     configure_logging()
-    validate_startup_configuration(settings)
+    validate_startup_configuration(settings, role="worker")
     redis_client = create_redis_client(settings)
     try:
         with create_storage_clients(settings) as clients:
@@ -441,7 +441,7 @@ def run_worker(*, poll: bool) -> int:
 
 def run_reconcile(*, dry_run: bool) -> int:
     configure_logging()
-    validate_startup_configuration(settings)
+    validate_startup_configuration(settings, role="worker")
     try:
         with create_storage_clients(settings) as clients:
             qdrant_error = None
