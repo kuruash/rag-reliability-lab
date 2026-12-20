@@ -233,7 +233,7 @@ The local infrastructure contains these services:
 |---|---|---|
 | PostgreSQL 17 | Authoritative document lifecycle state | `127.0.0.1:55433` |
 | Qdrant | Derived vector index | `127.0.0.1:6333` HTTP, `127.0.0.1:6334` gRPC |
-| MinIO-compatible object storage | Original document versions | `127.0.0.1:9000` API, `127.0.0.1:9001` console |
+| MinIO-compatible object storage | Original document versions | `127.0.0.1:19000` API, `127.0.0.1:19001` console |
 | Redis 7 | Durable local stream transport | `127.0.0.1:6379` |
 
 The Compose file binds services to localhost only. PostgreSQL uses host port

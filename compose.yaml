@@ -55,8 +55,8 @@ services:
       MINIO_ROOT_PASSWORD: ${RAG_LAB_MINIO_ROOT_PASSWORD:-rag_lab_minio_dev}
     command: server /data --console-address ":9001"
     ports:
-      - "127.0.0.1:${RAG_LAB_MINIO_API_PORT:-9000}:9000"
-      - "127.0.0.1:${RAG_LAB_MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${RAG_LAB_MINIO_API_PORT:-19000}:9000"
+      - "127.0.0.1:${RAG_LAB_MINIO_CONSOLE_PORT:-19001}:9001"
     volumes:
       - rag_lab_minio_data:/data
     healthcheck:
